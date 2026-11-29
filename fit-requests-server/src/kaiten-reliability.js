@@ -1,4 +1,4 @@
-import {CARD_SOURCES,runEnrichment} from "./enrichment.js";
+import {CARD_SOURCES,runEnrichment,scheduledSourcePredicate} from "./enrichment.js";
 import {refreshHistory,HISTORY_LOCK} from "./history.js";
 
 const RUN_LOCK=332384507;
@@ -6,7 +6,7 @@ const HOUR=3600000;
 const DAY=24*HOUR;
 const urgentInterval=15*60000;
 const phases={
- daily:["changed","history_changed","dictionaries","history","authors","checklists","reconcile"],
+ daily:["changed","history_changed","repair","history","authors","checklists","dictionaries","reconcile"],
  urgent:["changed","history_changed"],
  manual:["changed","history_changed","dictionaries","reconcile"],
  checklists:["checklists"],
@@ -31,6 +31,7 @@ async function captureSnapshots(db,space,ids){
   FROM kaiten_cards c LEFT JOIN kaiten_enrichment_sources d ON d.space_id=c.space_id AND d.subject=c.id::text AND d.source='detail'
   LEFT JOIN LATERAL (
    SELECT jsonb_object_agg(source,CASE
+    WHEN source='children' AND jsonb_typeof(payload)='object' THEN payload->'ids'
     WHEN source='children' AND payload='[]' THEN COALESCE(c.data->'children_ids','[]')
     ELSE payload END) AS values
    FROM kaiten_enrichment_sources WHERE space_id=c.space_id AND subject=c.id::text
@@ -53,8 +54,8 @@ async function selectCards(db,space,phase,checkpoint,limit=6){
    WHERE c.space_id=$1 AND (h.last_attempt_at IS NULL OR h.last_attempt_at<$2)
     AND (h.http_status IS NULL OR h.http_status NOT IN (403,404) OR h.last_attempt_at < now()-interval '30 days')
     AND (($3 AND EXISTS (SELECT FROM kaiten_location_events e WHERE e.space_id=c.space_id AND e.card_id=c.id
-                          AND e.author_id IS NULL AND e.author_checked_at IS NULL))
-     OR (NOT $3 AND (h.last_success_at IS NULL OR h.result='error' OR c.updated_at>h.last_success_at
+                          AND e.author_id IS NULL AND e.author_checked_at IS NULL AND e.author_field_present IS DISTINCT FROM true))
+     OR (NOT $3 AND (h.last_success_at IS NULL AND h.last_attempt_at IS NULL OR (h.result IN ('loaded','empty') AND c.updated_at>h.last_success_at) OR ($4 AND h.result='error')
                        OR ($4 AND h.last_success_at < now()-interval '30 days'))))
    ORDER BY h.last_attempt_at NULLS FIRST,c.id LIMIT $5`,[space,checkpoint,phase==="authors",phase==="history",limit]);
   return rows.map(row=>row.id);
@@ -63,15 +64,8 @@ async function selectCards(db,space,phase,checkpoint,limit=6){
   CROSS JOIN unnest($4::text[]) AS k(source)
   LEFT JOIN kaiten_enrichment_sources e ON e.space_id=c.space_id AND e.subject=c.id::text AND e.source=k.source
   WHERE c.space_id=$1 AND (e.last_attempt_at IS NULL OR e.last_attempt_at<$2)
-   AND (e.http_status IS NULL OR e.http_status NOT IN (403,404) OR e.last_attempt_at < now()-interval '30 days')
-   AND CASE $3
-   WHEN 'changed' THEN e.source IS NULL OR
-    (e.source_version IS DISTINCT FROM COALESCE(extract(epoch FROM c.updated_at)::text,'') AND e.last_attempt_at<c.synced_at)
-    OR (e.result='error' AND e.http_status IS DISTINCT FROM 200)
-   WHEN 'checklists' THEN e.result='error' AND e.http_status IS NULL
-   ELSE e.last_attempt_at < now()-interval '14 days'
-   END
-  GROUP BY c.id ORDER BY bool_or(e.source IS NULL OR e.last_attempt_at<c.synced_at) DESC,
+   AND ${scheduledSourcePredicate("$3::text")}
+  GROUP BY c.id ORDER BY bool_or(e.last_success_at IS NOT NULL) DESC,
    min(e.last_attempt_at) NULLS FIRST,c.id LIMIT $5`,
  [space,checkpoint,phase,phase==="checklists"?["checklists"]:CARD_SOURCES,limit]);
  return rows.map(row=>row.id);
@@ -83,6 +77,7 @@ export function makeKaitenReliability({pool,config,blocked=()=>false,
  const urgentLimit=Number.isInteger(urgentCards)&&urgentCards>=6&&urgentCards<=12?urgentCards:6;
  let active;
  let timer;
+ let continuation;
  let stopping=false;
  async function available(db=pool){
   const {rows:[row]}=await db.query("SELECT to_regclass('kaiten_reliability_runs') IS NOT NULL AS ready");
@@ -94,15 +89,40 @@ export function makeKaitenReliability({pool,config,blocked=()=>false,
    COALESCE(finished_at,clock_timestamp())-started_at)::int AS seconds FROM kaiten_reliability_runs
    WHERE space_id=$1 ORDER BY started_at DESC`,[space]);
   const run=runs.find(row=>!row.finished_at)??runs[0];
-  const [changed,history]=await Promise.all(["changed","history_changed"].map(phase=>
-   selectCards(pool,space,phase,new Date(),null).then(ids=>ids.length)));
-  return {available:true,enabled,next:enabled?dailySlot().next:null,run,runs,changed,history,urgentLimit,busy:!!active,
+  const counts=await queueCounts();
+  return {available:true,enabled,next:enabled?dailySlot().next:null,run,runs,...counts,urgentLimit,busy:!!active,
    resourceLimit:Number.isSafeInteger(databaseLimit)&&databaseLimit>0};
+ }
+ async function queueCounts(){
+  const [changed,history,repair]=await Promise.all(["changed","history_changed","repair"].map(phase=>
+   selectCards(pool,space,phase,new Date(),null).then(ids=>ids.length)));
+  const {rows:[split]}=await pool.query(`WITH sources AS (
+   SELECT c.id, bool_or(e.source IS NULL) AS missing, bool_or(e.last_attempt_at IS NOT NULL) AS attempted,
+    bool_or(e.result IN ('ok','empty') AND e.source_version IS DISTINCT FROM COALESCE(extract(epoch FROM c.updated_at)::text,'')) AS changed
+   FROM kaiten_cards c CROSS JOIN unnest($2::text[]) k(source)
+   LEFT JOIN kaiten_enrichment_sources e ON e.space_id=c.space_id AND e.subject=c.id::text AND e.source=k.source
+   WHERE c.space_id=$1 GROUP BY c.id
+  )
+  SELECT count(*) FILTER(WHERE NOT attempted)::int AS new,
+   count(*) FILTER(WHERE attempted AND missing)::int AS initial,
+   count(*) FILTER(WHERE attempted AND NOT missing AND changed)::int AS updated FROM sources`,[space,CARD_SOURCES]);
+  return {changed,history,repair,...split};
+ }
+ async function pause(){
+  await pool.query(`UPDATE kaiten_reliability_runs SET outcome=outcome||'{"operatorPaused":true}'::jsonb
+   WHERE space_id=$1 AND finished_at IS NULL`,[space]);
  }
  async function tick(requested=null){
   if (active || blocked() || stopping) return;
   active=execute(requested);
-  try {return await active;} finally {active=null;}
+  try {
+   const result=await active;
+   if (timer && !stopping && result==="progress") {
+    clearTimeout(continuation);
+    continuation=setTimeout(()=>resume().catch(()=>{}),1500);
+   }
+   return result;
+  } finally {active=null;}
  }
  async function execute(requested){
   const lock=await pool.connect();
@@ -116,7 +136,12 @@ export function makeKaitenReliability({pool,config,blocked=()=>false,
    const {slot}=dailySlot();
    const {rows:runs}=await lock.query("SELECT *,slot::text AS slot FROM kaiten_reliability_runs WHERE space_id=$1",[space]);
    let run=runs.find(row=>!row.finished_at);
-   if (run && requested && run.kind!==requested) return "busy";
+   if (run && requested && run.kind!==requested && requested!=="resume") return "busy";
+   if (requested==="resume" && !run) return "idle";
+   if (run?.outcome?.operatorPaused) {
+    if (!requested) return "operator_paused";
+    await lock.query("UPDATE kaiten_reliability_runs SET outcome=outcome-'operatorPaused' WHERE space_id=$1 AND kind=$2",[space,run.kind]);
+   }
    if (run && !requested && ["401","403"].includes(run.outcome?.paused)) return "authorization";
    if (!run) {
     const previousDaily=runs.find(row=>row.kind==="daily");
@@ -143,6 +168,7 @@ export function makeKaitenReliability({pool,config,blocked=()=>false,
    const runPhases=phases[run.kind];
    const phase=runPhases[run.phase];
    let requests=0;
+   const batchStarted=performance.now();
    const countedFetch=(...args)=>{requests++;return fetcher(...args);};
    try {
     let outcome={};
@@ -169,6 +195,7 @@ export function makeKaitenReliability({pool,config,blocked=()=>false,
     }
     if (outcome.skipped) return "busy";
     if (selected) outcome.selected=selected;
+    outcome.activeMs=Math.round(performance.now()-batchStarted);
     const previous=run.outcome?.[phase]??{};
     for (const key of Object.keys(outcome)) outcome[key]+=previous[key]??0;
     outcome={...previous,...outcome};
@@ -197,14 +224,14 @@ export function makeKaitenReliability({pool,config,blocked=()=>false,
   }
  }
  async function start(kind="manual"){
-  if (!["manual","checklists","authors"].includes(kind)) throw new Error("Invalid run kind");
+  if (!["manual","checklists","authors","resume"].includes(kind)) throw new Error("Invalid run kind");
   const result=await tick(kind);
   if (!result) return "busy";
   return result;
  }
- return {status,busy:()=>!!active,tick,start,
+ return {status,queueCounts,pause,busy:()=>!!active,tick,start,
   schedule(){timer=setInterval(()=>resume().catch(()=>{}),60000);resume().catch(()=>{});},
-  async stop(){stopping=true;clearInterval(timer);await active;}
+  async stop(){stopping=true;clearInterval(timer);clearTimeout(continuation);await active;}
  };
  async function resume(){await tick();}
 }

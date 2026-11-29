@@ -185,7 +185,8 @@ function cardSources(card,api){
   return Object.assign(new Error("Checklist field unavailable"),{status:200});
  }
  const checklists=lists=>lists.map(entry=>{
-  if (!Array.isArray(entry?.items)) throw unavailableChecklist();
+  if (entry?.items==null) throw unavailableChecklist();
+  if (!Array.isArray(entry.items)) throw new Error("Invalid checklist items");
   return {...entity(entry,["name","title"]),
    items:entry.items.map(item=>entity(item,["text","checked","checked_at","card_id"]))};
  });
@@ -196,38 +197,33 @@ function cardSources(card,api){
  return {embedded,
   detail:async()=>{
    const data=await detail();
-   if (!Object.hasOwn(data,"description")) throw new Error("Unexpected Kaiten card");
+
    const result=difference(allowed(data,["description","description_type"]),raw);
+   const embed=(key,read)=>{
+    try {const value=read();if(value!==undefined) embedded[key]=value;} catch { /* use the independent endpoint */ }
+   };
    if (Array.isArray(data.members)&&data.members.every(x=>x && apiId(x.user_id??x.id)&&[1,2].includes(x.type)))
-    embedded.members=roles(data.members);
-   if (Array.isArray(data.tag_ids)) {
-    const ids=idList(data.tag_ids);
-    embedded.tags=isDeepStrictEqual(ids,idList(raw.tag_ids))?[]:ids;
-   }
-   if (Array.isArray(data.children_ids)) {
-    const ids=idList(data.children_ids);
-    embedded.children=isDeepStrictEqual(ids,idList(raw.children_ids))?[]:ids;
-   }
-   if (Array.isArray(data.external_links)&&data.external_links.every(x=>apiId(x?.id))) embedded.links=linkRows(data.external_links);
+    embed("members",()=>roles(data.members));
+   if (Array.isArray(data.tag_ids)) embed("tags",()=>({ids:idList(data.tag_ids)}));
+   if (Array.isArray(data.children_ids)) embed("children",()=>({ids:idList(data.children_ids)}));
+   if (Array.isArray(data.external_links)&&data.external_links.every(x=>apiId(x?.id))) embed("links",()=>linkRows(data.external_links));
    const properties=isObject(data.properties)?difference(data.properties,raw.properties??{}):null;
    if (properties&&Object.keys(properties).length) result.properties=properties;
-   if (Array.isArray(data.parents_ids)&&!isDeepStrictEqual(idList(data.parents_ids),idList(raw.parents_ids))) result.parents_ids=idList(data.parents_ids);
+   if (Array.isArray(data.parents_ids)) {
+    try {
+     const ids=idList(data.parents_ids);
+     if (!isDeepStrictEqual(ids,idList(raw.parents_ids))) result.parents_ids=ids;
+    } catch { /* invalid optional relationship */ }
+   }
    if (Array.isArray(data.checklists)) {
-    if (data.checklists.every(entry=>Array.isArray(entry.items)))
-     embedded.checklists=isDeepStrictEqual(data.checklists,raw.checklists)?[]:checklists(data.checklists);
-    else result.checklist_refs=data.checklists.map(entry=>requireId(entry.id));
+    if (data.checklists.every(entry=>Array.isArray(entry?.items))) embed("checklists",()=>checklists(data.checklists));
+    else if (data.checklists.every(entry=>apiId(entry?.id))) result.checklist_refs=data.checklists.map(entry=>requireId(entry.id));
    }
    return result;
   },
   members:async()=>roles(await api.list(base+"/members")).filter(x=>Object.keys(x).length>1),
-  tags:async()=>{
-   const ids=idList(await api.list(base+"/tags"));
-   return isDeepStrictEqual(ids,idList(raw.tag_ids))?[]:ids;
-  },
-  children:async()=>{
-   const ids=idList(await api.list(base+"/children","offset",{broken_api:false}));
-   return isDeepStrictEqual(ids,idList(raw.children_ids))?[]:ids;
-  },
+  tags:async()=>({ids:idList(await api.list(base+"/tags"))}),
+  children:async()=>({ids:idList(await api.list(base+"/children","offset",{broken_api:false}))}),
   checklists:async()=>{
    const refs=card.detail_payload?.checklist_refs;
    if (Array.isArray(refs)) {
@@ -235,10 +231,12 @@ function cardSources(card,api){
     for (const id of refs) entries.push((await api.get(base+"/checklists/"+requireId(id))).data);
     return checklists(entries);
    }
-   if (!Array.isArray((await detail()).checklists)) throw unavailableChecklist();
+   const lists=(await detail()).checklists;
+   if (lists==null) throw unavailableChecklist();
+   if (!Array.isArray(lists)) throw new Error("Invalid checklist format");
    const entries=[];
    for (const list of detailResponse.checklists)
-    entries.push(Array.isArray(list.items)?list:(await api.get(base+"/checklists/"+requireId(list.id))).data);
+    entries.push(Array.isArray(list?.items)?list:(await api.get(base+"/checklists/"+requireId(list?.id))).data);
    return checklists(entries);
   },
   links:async()=>linkRows(await api.list(base+"/external-links")),
@@ -246,6 +244,20 @@ function cardSources(card,api){
   comments:async()=>(await api.list(base+"/comments","offset")).map(x=>entity(x,["text","created","updated","author_id","type"]))
  };
 }
+
+// Keep scheduler selection and execution equivalent. HTTP 200 errors are legacy
+// unavailable fields. No retry is scheduled without an explicit repair request.
+export const scheduledSourcePredicate = parameter => `(
+ (e.http_status IS DISTINCT FROM 200 OR e.result IS DISTINCT FROM 'error')
+ AND (e.http_status IS NULL OR e.http_status NOT IN (403,404) OR e.last_attempt_at < now()-interval '30 days')
+ AND CASE ${parameter}
+  WHEN 'checklists' THEN e.result='error' AND e.http_status IS NULL
+  WHEN 'repair' THEN e.result IN ('error','forbidden','not_found') AND e.source<>'checklists'
+  WHEN 'reconcile' THEN e.last_success_at IS NOT NULL AND e.last_attempt_at < now()-interval '14 days'
+  ELSE e.source IS NULL OR (e.last_success_at IS NOT NULL AND e.result IN ('ok','empty')
+   AND e.source_version IS DISTINCT FROM COALESCE(extract(epoch FROM c.updated_at)::text,''))
+ END
+ )`;
 
 export async function refreshCardSources({pool,space,api,totals,mode,limit,cardId,ids=[],sources=CARD_SOURCES,checkpoint,signal,onProgress,force=false,stopOnForbidden=false,scheduledPhase=null}){
  const {rows}=await pool.query(`WITH candidates AS(
@@ -258,15 +270,7 @@ export async function refreshCardSources({pool,space,api,totals,mode,limit,cardI
  ON e.space_id=$1 AND e.subject=c.id AND e.source=s.source
  LEFT JOIN kaiten_enrichment_sources d ON d.space_id=$1 AND d.subject=c.id AND d.source='detail'
  AND d.source_version=COALESCE(extract(epoch FROM c.updated_at)::text,'') AND d.last_success_at IS NOT NULL
- WHERE ($7::timestamptz IS NULL OR e.last_attempt_at IS NULL OR e.last_attempt_at<$7) AND ($9::text IS NULL OR (
-   (e.http_status IS NULL OR e.http_status NOT IN (403,404) OR e.last_attempt_at < now()-interval '30 days')
-   AND CASE $9
-    WHEN 'checklists' THEN e.result='error' AND e.http_status IS NULL
-    WHEN 'reconcile' THEN e.last_attempt_at < now()-interval '14 days'
-    ELSE e.source IS NULL OR (e.source_version IS DISTINCT FROM COALESCE(extract(epoch FROM c.updated_at)::text,'') AND e.last_attempt_at<c.synced_at)
-      OR (e.result='error' AND e.http_status IS DISTINCT FROM 200)
-   END
-  )) AND (
+ WHERE ($7::timestamptz IS NULL OR e.last_attempt_at IS NULL OR e.last_attempt_at<$7) AND ($9::text IS NULL OR ${scheduledSourcePredicate("$9::text")}) AND (
   ($2='initial' AND (e.last_success_at IS NULL OR e.result NOT IN ('ok','empty')))
   OR ($2='pending' AND (e.last_success_at IS NULL OR e.result NOT IN ('ok','empty')
    OR e.source_version IS DISTINCT FROM COALESCE(extract(epoch FROM c.updated_at)::text,'')))
@@ -290,12 +294,14 @@ export async function refreshCardSources({pool,space,api,totals,mode,limit,cardI
     if (signal?.aborted||error.budget) throw error;
     const result=apiStatus(error);
     await writeState(pool,{space,subject:card.id,source,startedAt,result,payload:null,status:error.status??null});
-    totals[result]++;
-    await onProgress?.(result,error.status,source);
+    const category=error.status===200?"unavailable":error.reason??(error.status?"http_"+error.status:"invalid_response");
+    totals[category]=(totals[category]??0)+1;
+    if (category!=="unavailable") totals[result]++;
+    await onProgress?.(category==="unavailable"?"unavailable":result,error.status,source);
     if ([401,429].includes(error.status)||(stopOnForbidden&&error.status===403&&++forbidden>=8)) throw error;
     continue;
    }
-   const result=Object.keys(payload).length?"ok":"empty";
+   const result=Object.keys(payload.ids??payload).length?"ok":"empty";
    await writeState(pool,{space,subject:card.id,source,startedAt,result,payload,
     version:card.version,status:200});
    totals[result]++;
@@ -307,7 +313,7 @@ export async function refreshCardSources({pool,space,api,totals,mode,limit,cardI
       continue;
      }
      await storageCheck(pool);
-     const kind=value.length?"ok":"empty";
+     const kind=Object.keys(value.ids??value).length?"ok":"empty";
      await writeState(pool,{space,subject:card.id,source:key,startedAt,result:kind,payload:value,version:card.version,status:200});
      totals[kind]++;
      await onProgress?.(kind,200,key);

@@ -94,7 +94,7 @@ test("enrichment versions dictionaries, resumes changed sources and fills only m
   assert.equal((await run("pending")).requests,0);
   assert.equal((await pool.query("SELECT payload FROM kaiten_enrichment_sources WHERE source='detail'")).rows[0].payload.description,"Description");
   assert.equal((await pool.query("SELECT payload FROM kaiten_enrichment_sources WHERE source='detail'")).rows[0].payload.properties,undefined);
-  assert.deepEqual((await pool.query("SELECT payload FROM kaiten_enrichment_sources WHERE source='tags' AND subject='20'")).rows[0].payload,[]);
+  assert.deepEqual((await pool.query("SELECT payload FROM kaiten_enrichment_sources WHERE source='tags' AND subject='20'")).rows[0].payload,{ids:["6"]});
   commentsDenied=true;
   await run("pending","20");
   const comments=(await pool.query("SELECT result,payload FROM kaiten_enrichment_sources WHERE source='comments'")).rows[0];
