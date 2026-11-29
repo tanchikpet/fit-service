@@ -131,7 +131,7 @@ const server=http.createServer(async(req,res)=>{
     if(!["prepare","apply"].includes(action)){send(res,400,{error:"Неизвестное действие"});return}
     try {
       const result=action==="prepare"?await migration.prepare(req.headers.cookie):
-       await migration.apply(req.headers.cookie,form.get("token"),form.get("confirmed")==="yes");
+       await migration.apply(req.headers.cookie,form.get("token"),form.get("confirmed")==="yes",Number(form.get("free")));
       analyticsHtml(res,shell(migrationResult(result,escapeHtml,isReliability)));
     } catch(error) {
       if(!error.status)throw error;

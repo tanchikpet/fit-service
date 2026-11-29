@@ -2,6 +2,7 @@ import {createHash,randomBytes} from "node:crypto";
 import {setupEnrichment,setupReliability} from "./db.js";
 import {HISTORY_LOCK} from "./history.js";
 
+const FREE_MIB=128;
 const TTL=5*60*1000;
 const reject=(message,status=409)=>Object.assign(new Error(message),{status});
 const fingerprint=cookie=>createHash("sha256").update(String(cookie??"")).digest("hex");
@@ -49,7 +50,7 @@ async function reliabilitySchema(db){
   ]) name WHERE name IS NOT NULL
  )
  SELECT added.found+tables.found AS existing,added.compatible=2 AND tables.found=3 AS applied FROM added,tables`);
- return {...preceding,...objects,baseReady:preceding.applied};
+ return {...preceding,...objects,historyReady:preceding.baseReady,baseReady:preceding.applied};
 }
 
 function requireReady(state){
@@ -63,27 +64,40 @@ export function makeEnrichmentMigration({pool,space,blocked,reliability=false}){
  const confirmations=new Map();
  let active=false;
  async function prepare(cookie){
-  if (active||blocked()) throw reject("Сначала дождитесь завершения текущей операции Kaiten.");
+  const busy=active||blocked();
+  if (busy&&!reliability) throw reject("Сначала дождитесь завершения текущей операции Kaiten.");
   const state=await checkSchema(pool);
-  requireReady(state);
-  const {rows:[counts]}=await pool.query(`SELECT
+  if (!reliability) requireReady(state);
+  const {rows:[counts]}=state.historyReady===false ? await pool.query("SELECT pg_database_size(current_database()) AS bytes") : await pool.query(`SELECT
    (SELECT count(*)::int FROM kaiten_location_events WHERE space_id=$1) AS events,
-   (SELECT count(*)::int FROM kaiten_history_loads WHERE space_id=$1 AND last_success_at IS NOT NULL) AS histories`,[space]);
-  if (state.applied) return {applied:true,counts};
+   (SELECT count(*)::int FROM kaiten_history_loads WHERE space_id=$1 AND last_success_at IS NOT NULL) AS histories,
+   pg_database_size(current_database()) AS bytes`,[space]);
+  const readiness=reliability?{state, blockers:[]}:undefined;
+  if (state.applied) return {applied:true,counts,readiness};
   const {rows:[availability]}=await pool.query("SELECT pg_try_advisory_xact_lock($1) AS ready",[HISTORY_LOCK]);
-  if (!availability.ready) throw reject("Загрузчик истории ещё работает. Повторите проверку позже.");
+  if (readiness) {
+   try {requireReady(state);} catch(error) {readiness.blockers.push(error.message);}
+   if (busy) readiness.blockers.push("Дождитесь завершения текущей операции Kaiten.");
+   if (!availability.ready) readiness.blockers.push("Загрузчик истории ещё работает.");
+   const {rows:[locks]}=await pool.query(`SELECT count(*)::int AS total FROM pg_locks
+    WHERE locktype='relation' AND relation=to_regclass('kaiten_location_events')
+     AND pid<>pg_backend_pid()`);
+   if (locks.total) readiness.blockers.push("Таблица событий сейчас занята. Повторите проверку после завершения операций.");
+   if (readiness.blockers.length) return {applied:false,counts,readiness};
+  } else if (!availability.ready) throw reject("Загрузчик истории ещё работает. Повторите проверку позже.");
   const now=Date.now();
   for (const [key,value] of confirmations) if (value.until<=now) confirmations.delete(key);
   const token=randomBytes(24).toString("base64url");
   confirmations.set(fingerprint(cookie),{token,until:now+TTL});
-  return {applied:false,counts,token};
+  return {applied:false,counts,token,readiness};
  }
- async function apply(cookie,token,confirmed){
+ async function apply(cookie,token,confirmed,freeMiB){
   const session=fingerprint(cookie);
   const grant=confirmations.get(session);
   if (!confirmed||!grant||grant.until<=Date.now()||grant.token!==token)
    throw reject("Сначала пройдите проверку готовности и подтвердите миграцию.",403);
   if (active||blocked()) throw reject("Сначала дождитесь завершения текущей операции Kaiten.");
+  if (reliability&&(!Number.isInteger(freeMiB)||freeMiB<FREE_MIB)) throw reject("Подтвердите минимум 128 МиБ свободного места по метрикам тома Railway.");
   confirmations.delete(session);
   active=true;
   let counts;
@@ -115,16 +129,20 @@ export function makeEnrichmentMigration({pool,space,blocked,reliability=false}){
  return {prepare,apply,busy:()=>active};
 }
 
-export function migrationResult({applied,counts,token},escape,reliability=false){
+export function migrationResult({applied,counts,token,readiness},escape,reliability=false){
  const number=reliability?"003":"002";
  const route=reliability?"kaiten-reliability-migration":"enrichment-migration";
  const anchor=reliability?"kaiten-sync":"kaiten-enrichment";
  return `<main><h1>Миграция ${number}</h1>
- <section class="card"><p>${applied?`Миграция ${number} применена. Загрузка данных не запускалась.`:"Проверка готовности пройдена. Миграция добавляет поля и таблицы загрузки."}</p>
+ <section class="card"><p>${applied?`Миграция ${number} применена. Загрузка данных не запускалась.`:readiness?.blockers.length?"Проверка готовности выявила блокеры.":"Проверка готовности пройдена. Миграция добавляет поля и таблицы загрузки."}</p>
  <p>Событий истории ${escape(counts.events)}. Успешно загруженных историй ${escape(counts.histories)}.</p>
+ ${readiness?`<p>Схема 002 ${readiness.state.baseReady?"готова":"не подтверждена"} · Схема 003 ${applied?"применена":readiness.state.existing?"частично присутствует":"ещё не применена"} · Размер базы ${(Number(counts.bytes)/1048576).toFixed(1)} МиБ.</p>
+ <p>Необходимый запас тома — минимум ${FREE_MIB} МиБ. Проверьте свободное место в Railway. Размер базы выше показывает объём PostgreSQL без WAL и прочих файлов тома.</p>
+ ${readiness.blockers.length?`<ul>${readiness.blockers.map(message=>`<li>${escape(message)}</li>`).join("")}</ul>`:""}`:""}
  ${token?`<form action="/app/analytics/${route}" method="post">
  <input type="hidden" name="token" value="${escape(token)}">
  <p><label><input type="checkbox" name="confirmed" value="yes" required> Подтверждаю применение добавочной миграции ${number}.</label></p>
+ ${reliability?`<p><label>Свободно на томе PostgreSQL, МиБ <input type="number" name="free" min="${FREE_MIB}" inputmode="numeric" required></label></p>`:""}
  <button class="button" name="action" value="apply">Применить миграцию ${number}</button>
  </form><p>Подтверждение действует пять минут.</p>`:""}
  <p><a href="/app/analytics${"#"+anchor}">Вернуться к аналитике</a></p></section></main>`;

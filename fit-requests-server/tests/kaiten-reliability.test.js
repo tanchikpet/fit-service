@@ -54,16 +54,17 @@ test("additive migration, checklist outcomes, author evidence, and durable guard
   assert.equal(before.priority_by_group[0].year,2026);
   const migration=makeEnrichmentMigration({pool,space:15,reliability:true,blocked:()=>false});
   const {token}=await migration.prepare("admin session");
-  await assert.rejects(migration.apply("other session",token,true),{status:403});
+  await assert.rejects(migration.apply("other session",token,true,128),{status:403});
   await assert.rejects(migration.apply("admin session",token,false),{status:403});
+  await assert.rejects(migration.apply("admin session",token,true,127),/128 МиБ/);
   const lock=await pool.connect();
   try {
    await lock.query("BEGIN; LOCK TABLE kaiten_location_events IN ACCESS SHARE MODE");
-   await assert.rejects(migration.apply("admin session",token,true),/не освободил таблицы/);
+   await assert.rejects(migration.apply("admin session",token,true,128),/не освободил таблицы/);
   } finally {await lock.query("ROLLBACK");lock.release();}
   assert.equal((await manager().status()).available,false);
   const approval=await migration.prepare("admin session");
-  assert.deepEqual(await migration.apply("admin session",approval.token,true),{applied:true,counts:{events:0,histories:0}});
+  assert.deepEqual(await migration.apply("admin session",approval.token,true,128),{applied:true,counts:{events:0,histories:0}});
   assert.equal((await migration.prepare("admin session")).applied,true);
   await setupReliability(pool);
   const counts=await runEnrichment({pool,config,mode:"initial",sources:["checklists"],fetcher,wait});
