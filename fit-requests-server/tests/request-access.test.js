@@ -146,6 +146,12 @@ test("request and Kaiten HTTP responses respect the caller's role and ownership"
   assert.equal((await request(diagnostic,{as:"one",method:"POST",body:{},form:true})).status,403);
   assert.equal((await request(diagnostic,{as:"admin",method:"POST",body:{},form:true,requestOrigin:"https://cross-origin.invalid"})).status,403);
   assert.equal((await request(diagnostic,{as:"admin"})).status,405);
+  const incident="/app/analytics/kaiten-incident";
+  assert.equal((await request(incident,{method:"POST",body:{},form:true})).status,401);
+  assert.equal((await request(incident,{as:"one",method:"POST",body:{},form:true})).status,403);
+  assert.equal((await request(incident,{as:"admin",method:"POST",body:{},form:true,requestOrigin:"https://cross-origin.invalid"})).status,403);
+  assert.equal((await request(incident,{as:"admin"})).status,405);
+  assert.equal((await request(incident,{as:"admin",method:"POST",body:{},form:true})).status,409);
   assert.equal((await request(diagnosticExcel,{as:"one"})).status,403);
   assert.equal((await request(diagnosticExcel,{as:"admin"})).status,404);
   assert.match(await (await request("/app/analytics",{as:"admin"})).text(),/Диагностика данных Kaiten/);

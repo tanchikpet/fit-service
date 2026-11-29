@@ -1,3 +1,4 @@
+import {setTimeout as delay} from "node:timers/promises";
 import {listKaitenLocations} from "./kaiten.js";
 import {makeEnrichmentApi} from "./enrichment-api.js";
 import {HISTORY_LOCK} from "./history.js";
@@ -27,6 +28,12 @@ export async function inspectKaitenIncident({pool,config,fetcher=fetch,signal=Ab
    UNION SELECT 'users', m.id FROM kaiten_cards c
     CROSS JOIN LATERAL jsonb_array_elements_text(c.member_ids) m(id) WHERE c.space_id=$1
    UNION SELECT 'users',owner_id::text FROM kaiten_cards WHERE space_id=$1 AND owner_id IS NOT NULL
+   UNION SELECT 'tags', m.id FROM kaiten_cards c CROSS JOIN LATERAL
+    jsonb_array_elements_text(CASE WHEN jsonb_typeof(c.data->'tag_ids')='array' THEN c.data->'tag_ids' ELSE '[]' END) m(id)
+    WHERE c.space_id=$1 AND m.id ~ '^[1-9][0-9]*$'
+   UNION SELECT 'properties',regexp_replace(k.name,'^id_','') FROM kaiten_cards c CROSS JOIN LATERAL
+    jsonb_object_keys(CASE WHEN jsonb_typeof(c.data->'properties')='object' THEN c.data->'properties' ELSE '{}' END) k(name)
+    WHERE c.space_id=$1 AND k.name ~ '^(id_)?[1-9][0-9]*$'
   )
   SELECT (SELECT row_to_json(run) FROM run) AS window,
    (SELECT jsonb_agg(t) FROM (SELECT source,result,http_status,count(*)::int AS records
@@ -37,8 +44,11 @@ export async function inspectKaitenIncident({pool,config,fetcher=fetch,signal=Ab
    (SELECT jsonb_agg(t) FROM (SELECT e.source,count(*)::int AS expected,
     count(*) FILTER(WHERE d.entity_id IS NULL)::int AS missing,
     count(*) FILTER(WHERE d.entity_id IS NOT NULL AND COALESCE(d.value->>'name',d.value->>'title',d.value->>'value','')='')::int AS without_name
-    FROM expected e LEFT JOIN kaiten_dictionary_versions d ON d.space_id=$1 AND d.source=e.source AND d.entity_id=e.id
-     AND d.replaced_at IS NULL GROUP BY 1) t) AS dictionary_coverage,
+    FROM expected e LEFT JOIN LATERAL (
+     SELECT entity_id,value FROM kaiten_dictionary_versions d WHERE d.space_id=$1 AND d.entity_id=e.id
+      AND d.replaced_at IS NULL AND (d.source=e.source OR e.source='properties' AND d.source='property:'||e.id)
+     ORDER BY (d.source=e.source) DESC LIMIT 1
+    ) d ON TRUE GROUP BY 1) t) AS dictionary_coverage,
    (SELECT jsonb_agg(t) FROM (SELECT source,count(*)::int AS records,
     count(*) FILTER(WHERE NOT same_version)::int AS stale,
     count(*) FILTER(WHERE raw_values IS NULL)::int AS raw_missing,
@@ -62,6 +72,7 @@ export async function inspectKaitenIncident({pool,config,fetcher=fetch,signal=Ab
   const historyProbe=[];
   let requests=0;
   for (const {id} of sample) {
+   if (requests) await delay(250,undefined,{signal}).catch(()=>{});
    if (signal.aborted) break;
    try {
     const rows=await listKaitenLocations({base:config.kaitenBase,token:config.kaitenToken,cardId:id,
