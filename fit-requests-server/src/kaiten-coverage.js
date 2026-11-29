@@ -21,12 +21,18 @@ export async function readKaitenCoverage(db,space){
   SELECT c.id,field,value FROM cards c
   LEFT JOIN state child ON child.subject=c.id::text AND child.source='children'
    AND child.source_version=COALESCE(extract(epoch FROM c.updated_at)::text,'')
+  LEFT JOIN state child_confirmed ON child_confirmed.subject=c.id::text AND child_confirmed.source='children_confirmed'
+   AND child_confirmed.source_version=child.source_version
+   AND child_confirmed.last_success_at=child.last_success_at
   LEFT JOIN state detail ON detail.subject=c.id::text AND detail.source='detail'
    AND detail.source_version=COALESCE(extract(epoch FROM c.updated_at)::text,'')
   CROSS JOIN LATERAL (VALUES
    ('parents',COALESCE(detail.payload->'parents_ids',c.data->'parents_ids')),
-   ('children',COALESCE(NULLIF(child.payload,'[]'),c.data->'children_ids'))) j(field,entries)
+   ('children',COALESCE(CASE WHEN child_confirmed.subject IS NOT NULL THEN child.payload ELSE NULLIF(child.payload,'[]') END,c.data->'children_ids'))) j(field,entries)
   CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(entries)='array' THEN entries ELSE '[]' END) AS value
+ ), dictionary AS (
+  SELECT source,entity_id,COALESCE(value->>'name',value->>'title') AS label
+  FROM kaiten_dictionary_versions WHERE space_id=$1 AND replaced_at IS NULL AND source IN ('boards','types','select-values:428033')
  ), distributions AS (
   SELECT 'board' AS axis,board_id::text AS key,count(*)::int AS total FROM cards GROUP BY board_id
   UNION ALL SELECT 'type',data->>'type_id',count(*)::int FROM cards GROUP BY data->>'type_id'
@@ -51,7 +57,7 @@ export async function readKaitenCoverage(db,space){
    FROM cards) AS fields,
   (SELECT jsonb_agg(t ORDER BY source,result,http_status) FROM (
    SELECT source,result,http_status,count(*)::int AS total,count(last_success_at)::int AS saved
-   FROM state GROUP BY 1,2,3) t) AS sources,
+   FROM state WHERE source NOT IN ('children_confirmed','tags_confirmed') GROUP BY 1,2,3) t) AS sources,
   (SELECT count(*)::int FROM failures WHERE sources=7) AS common_forbidden,
   (SELECT count(*)::int FROM failures f JOIN kaiten_history_loads h ON h.space_id=$1 AND h.card_id::text=f.subject
    WHERE sources=7 AND h.http_status=403) AS common_forbidden_with_history,
@@ -60,17 +66,23 @@ export async function readKaitenCoverage(db,space){
     'otherErrors',count(*) FILTER(WHERE h.result='error'))
    FROM kaiten_history_loads h WHERE h.space_id=$1) AS history,
   (SELECT jsonb_build_object('total',count(*),'withAuthor',count(author_id),
-   'noAuthor',count(*) FILTER(WHERE author_id IS NULL AND author_field_present),
+   'noAuthor',count(*) FILTER(WHERE author_id IS NULL AND author_checked_at IS NOT NULL AND author_field_present),
+   'invalidAuthor',count(*) FILTER(WHERE author_id IS NULL AND author_checked_at IS NULL AND author_field_present),
    'fieldMissing',count(*) FILTER(WHERE author_id IS NULL AND author_field_present=false),
-   'unprocessed',count(*) FILTER(WHERE author_id IS NULL AND author_checked_at IS NULL AND http_status IS DISTINCT FROM 403
+   'unprocessed',count(*) FILTER(WHERE author_id IS NULL AND author_checked_at IS NULL AND author_field_present IS DISTINCT FROM true AND http_status IS DISTINCT FROM 403
      AND http_status IS DISTINCT FROM 404 AND (result IS NULL OR result IN ('loaded','empty'))),
-   'failed',count(*) FILTER(WHERE author_id IS NULL AND author_checked_at IS NULL AND result IN ('forbidden','not_found','error')))
+   'failed',count(*) FILTER(WHERE author_id IS NULL AND author_checked_at IS NULL AND author_field_present IS DISTINCT FROM true AND result IN ('forbidden','not_found','error')))
    FROM locations) AS authors,
   (SELECT count(*)::int FROM (SELECT id,field,value FROM links GROUP BY 1,2,3 HAVING count(*)>1) d) AS repeated_relation_ids,
   (SELECT count(*)::int FROM links l WHERE NOT EXISTS(SELECT FROM cards c WHERE c.id::text=l.value)) AS external_relation_ids,
   (SELECT count(*)::int FROM links WHERE id::text=value) AS self_relations,
-  (SELECT jsonb_agg(distributions ORDER BY axis,key) FROM distributions) AS distributions,
+  (SELECT jsonb_agg(to_jsonb(distributions)||jsonb_build_object('label',d.label) ORDER BY axis,key)
+   FROM distributions LEFT JOIN dictionary d ON d.entity_id=trim(both '"' from key)
+    AND d.source=CASE axis WHEN 'board' THEN 'boards' WHEN 'type' THEN 'types' WHEN 'priority' THEN 'select-values:428033' END) AS distributions,
   (SELECT jsonb_agg(participant_load ORDER BY cards_per_participant) FROM participant_load) AS participant_load,
-  (SELECT jsonb_agg(cross_priority ORDER BY year,board_id,type) FROM cross_priority) AS priority_by_group`,[space]);
+  (SELECT jsonb_agg(to_jsonb(cross_priority)||jsonb_build_object('board_name',b.label,'type_name',t.label,'priority_name',p.label) ORDER BY year,board_id,type)
+   FROM cross_priority LEFT JOIN dictionary b ON b.source='boards' AND b.entity_id=board_id::text
+    LEFT JOIN dictionary t ON t.source='types' AND t.entity_id=type
+    LEFT JOIN dictionary p ON p.source='select-values:428033' AND p.entity_id=trim(both '"' from rr::text)) AS priority_by_group`,[space]);
  return row;
 }

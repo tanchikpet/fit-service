@@ -36,8 +36,13 @@ export function kaitenTimestamp(value) {
 }
 
 // The documented endpoint returns a single array, with no pagination parameters.
+function optionalAuthor(value) {
+ if (value==null) return null;
+ try {return locationId(value);} catch {return null;}
+}
+
 export async function listKaitenLocations({base, token, cardId, fetcher = fetch,
- wait = ms => new Promise(resolve => setTimeout(resolve, ms))}) {
+ wait = ms => new Promise(resolve => setTimeout(resolve, ms)), maxAttempts=4}) {
  const url = new URL(base + "/api/latest/cards/" + locationId(cardId) + "/location-history");
  for (let attempt = 0; ; attempt++) {
   let response;
@@ -47,27 +52,30 @@ export async function listKaitenLocations({base, token, cardId, fetcher = fetch,
     signal: AbortSignal.timeout(20000), redirect: "error"
    });
   } catch {
-   if (attempt === 3) throw new Error("Kaiten location history request failed");
+   if (attempt === maxAttempts-1) throw Object.assign(new Error("Kaiten location history request failed"),{reason:"network"});
   }
   if (response?.ok) {
-   const data = await response.json();
+   let data;
+   try {data=await response.json();} catch {throw Object.assign(new Error("Invalid history JSON"),{reason:"invalid_json"});}
    if (!Array.isArray(data) || response.status !== 200 || response.headers.has("content-range") ||
        /rel\s*=\s*"?next\b/i.test(response.headers.get("link") || "")) {
-    throw new Error("Unexpected Kaiten location history response");
+    throw Object.assign(new Error("Unexpected Kaiten location history response"),{reason:"invalid_envelope"});
    }
-   return data.map(event => {
+   try {return data.map(event => {
     const changed = kaitenTimestamp(event?.changed);
     if (!changed || locationId(event.card_id) !== String(cardId) ||
         (event.condition != null && !Number.isInteger(event.condition))) {
      throw new Error("Invalid Kaiten location history event");
     }
+    const author=optionalAuthor(event.author_id);
     return {
      event_id: locationId(event.id), changed_at: event.changed,
      board_id: locationId(event.board_id, true), column_id: locationId(event.column_id, true),
      subcolumn_id: locationId(event.subcolumn_id, true), lane_id: locationId(event.lane_id, true),
-     sprint_id: locationId(event.sprint_id, true), author_id: locationId(event.author_id, true), author_field_present: Object.hasOwn(event,"author_id"), condition: event.condition ?? null
+     sprint_id: locationId(event.sprint_id, true), author_id: author, author_field_present: Object.hasOwn(event,"author_id"),
+     author_invalid: event.author_id!=null&&author===null, condition: event.condition ?? null
     };
-   });
+   });} catch {throw Object.assign(new Error("Invalid history event"),{reason:"invalid_event"});}
   }
   const status = response?.status;
   const temporary = !response || status === 408 || status === 429 || status >= 500;
@@ -78,7 +86,7 @@ export async function listKaitenLocations({base, token, cardId, fetcher = fetch,
   const serverDelay = Math.max(0,retryDelay,reset || 0);
   await response?.body?.cancel();
   // Leave long throttling windows for a subsequent run.
-  if (!temporary || attempt === 3 || serverDelay > 60000) {
+  if (!temporary || attempt === maxAttempts-1 || serverDelay > 60000) {
    throw Object.assign(new Error("Kaiten location history HTTP " + status), {status,retryAfter:serverDelay});
   }
   await wait(Math.max(serverDelay, 500 * 2 ** attempt + Math.random() * 250));

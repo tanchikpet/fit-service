@@ -103,14 +103,14 @@ test("PostgreSQL history and report survive reloading, denied access and a parti
    return typeof body === "number" ? new Response(null,{status:body}) : Response.json(body);
   };
   const run = (mode,ids) => refreshHistory({pool:scoped,config,mode,ids,fetcher,wait});
-  const expected = {selected:6,loaded:3,empty:1,forbidden:1,not_found:0,error:1};
+  const expected = {selected:6,loaded:3,empty:1,forbidden:1,not_found:0,error:1,http_403:1,http_503:1};
   assert.deepEqual(await run("pending"),expected);
   assert.equal(attempts[3],1);
   assert.equal(attempts[5],4);
   assert.equal(highWater,2);
   assert.deepEqual(await run("all"),expected);
   assert.deepEqual((await scoped.query("SELECT count(*)::int AS n FROM kaiten_location_events")).rows,[{n:8}]);
-  assert.deepEqual(await run("pending"),{selected:2,loaded:0,empty:0,forbidden:1,not_found:0,error:1});
+  assert.deepEqual(await run("pending"),{selected:2,loaded:0,empty:0,forbidden:1,not_found:0,error:1,http_403:1,http_503:1});
   const {rows:[previous]} = await scoped.query("SELECT last_success_at FROM kaiten_history_loads WHERE card_id=1");
   source[1] = 503;
   source[2] = 404;

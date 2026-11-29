@@ -13,13 +13,13 @@ export function apiError(status) {
  return Object.assign(new Error("Kaiten HTTP "+status),{status});
 }
 
-export function makeEnrichmentApi({config,fetcher=fetch,wait=delay,maxRequests=1500,signal}) {
+export function makeEnrichmentApi({config,fetcher=fetch,wait=delay,maxRequests=1500,signal,maxAttempts=3}) {
  let count=0;
  let next=0;
  async function get(path,query={}) {
   const url=new URL(config.kaitenBase+"/api/latest"+path);
   for (const [key,value] of Object.entries(query)) url.searchParams.set(key,String(value));
-  for (let attempt=0; attempt<3; attempt++) {
+  for (let attempt=0; attempt<maxAttempts; attempt++) {
    signal?.throwIfAborted();
    if (count>=maxRequests) throw Object.assign(new Error("API request budget exhausted"),{budget:true});
    await wait(Math.max(0,next-performance.now()),undefined,{signal});
@@ -33,7 +33,7 @@ export function makeEnrichmentApi({config,fetcher=fetch,wait=delay,maxRequests=1
      headers:{Authorization:"Bearer "+config.kaitenToken,Accept:"application/json"}});
    } catch {
     signal?.throwIfAborted();
-    if (attempt===2) throw new Error("Kaiten connection failed");
+    if (attempt===maxAttempts-1) throw Object.assign(new Error("Kaiten connection failed"),{reason:"network"});
    }
    if (response?.ok) {
     const reader=response.body.getReader();
@@ -47,7 +47,9 @@ export function makeEnrichmentApi({config,fetcher=fetch,wait=delay,maxRequests=1
       if (bytes>8*1024*1024) throw new Error("API response too large");
       pieces.push(value);
      }
-     const data=JSON.parse(Buffer.concat(pieces).toString("utf8"));
+     let data;
+     try {data=JSON.parse(Buffer.concat(pieces).toString("utf8"));}
+     catch {throw Object.assign(new Error("Invalid Kaiten JSON"),{reason:"invalid_json"});}
      return {data,headers:response.headers,status:response.status};
     } finally {await reader.cancel().catch(()=>{});}
    }
@@ -58,7 +60,7 @@ export function makeEnrichmentApi({config,fetcher=fetch,wait=delay,maxRequests=1
    const resetMs=code===429 ? Math.max(0,Number(response.headers.get("x-ratelimit-reset")||0)*1000-Date.now()) : 0;
    const backoff=Math.max(retryMs,resetMs,code===429 ? 1200 : 500*2**attempt);
    await response?.body?.cancel().catch(()=>{});
-   if (attempt===2 || code && code!==408 && code!==429 && code<500 || backoff>30000) throw Object.assign(apiError(code),{retryAfter:Math.max(retryMs,resetMs)});
+   if (attempt===maxAttempts-1 || code && code!==408 && code!==429 && code<500 || backoff>30000) throw Object.assign(apiError(code),{retryAfter:Math.max(retryMs,resetMs)});
    await wait(backoff,undefined,{signal});
   }
  }

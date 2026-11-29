@@ -1,8 +1,10 @@
+import {setTimeout as delay} from "node:timers/promises";
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {makeDb,setupDb,setupEnrichment,setupReliability} from "../src/db.js";
 import {runEnrichment} from "../src/enrichment.js";
 import {makeEnrichmentMigration} from "../src/enrichment-migration.js";
+import {inspectKaitenIncident} from "../src/kaiten-incident.js";
 import {loadCardHistory} from "../src/history.js";
 import {dailySlot,makeKaitenReliability} from "../src/kaiten-reliability.js";
 import {readKaitenCoverage} from "../src/kaiten-coverage.js";
@@ -69,20 +71,41 @@ test("additive migration, checklist outcomes, author evidence, and durable guard
   await setupReliability(pool);
   const counts=await runEnrichment({pool,config,mode:"initial",sources:["checklists"],fetcher,wait});
   assert.equal(counts.empty,1);
-  assert.equal(counts.error,2);
+  assert.equal(counts.error,0);
+  assert.equal(counts.unavailable,2);
   assert.equal(counts.forbidden,1);
+  await pool.query(`UPDATE kaiten_enrichment_sources SET http_status=NULL,result='error' WHERE subject='22' AND source='checklists'`);
+  const routine=await runEnrichment({pool,config,mode:"pending",ids:["22"],sources:["checklists"],scheduledPhase:"changed",fetcher,wait});
+  assert.equal(routine.requests,0);
+  const targeted=await runEnrichment({pool,config,mode:"pending",ids:["22"],sources:["checklists"],scheduledPhase:"checklists",force:true,fetcher,wait});
+  assert.equal(targeted.unavailable,1);
   await pool.query(`INSERT INTO kaiten_location_events(space_id,card_id,event_id,changed_at) VALUES(15,20,13,'2025-01-01')`);
   await loadCardHistory({pool,config,cardId:"20",fetcher,wait});
   await loadCardHistory({pool,config,cardId:"20",fetcher,wait});
   const coverage=await readKaitenCoverage(pool,15);
-  assert.deepEqual(coverage.authors,{total:4,withAuthor:1,noAuthor:1,fieldMissing:1,unprocessed:1,failed:0});
+  assert.deepEqual(coverage.authors,{total:4,withAuthor:1,noAuthor:1,invalidAuthor:0,fieldMissing:1,unprocessed:1,failed:0});
   assert.ok(coverage.sources.some(row=>row.source==="checklists"&&row.http_status===200&&row.result==="error"&&row.total===2));
+  const probe=await inspectKaitenIncident({pool,config,fetcher});
+  assert.ok(probe.probe.checklists.some(row=>row.result==="missing"));
+  assert.ok(probe.probe.checklists.some(row=>row.result==="empty"));
+  assert.ok(probe.dictionary_coverage.some(row=>row.source==="select-values:428033"&&row.missing===1));
   const primary=manager();
   const other=manager();
   const outcomes=await Promise.all([primary.start(),other.start()]);
   assert.equal(outcomes.filter(value=>value==="progress").length,1);
   assert.equal((await manager().status()).run.phase,0);
-  await manager().tick();
+  const afterRestart=manager();
+  const checkpointBefore=(await afterRestart.status()).run;
+  afterRestart.schedule();
+  try {
+   await delay(100);
+   const checkpointAfter=(await afterRestart.status()).run;
+   assert.equal(checkpointAfter.batches,checkpointBefore.batches);
+   assert.equal(checkpointAfter.requests,checkpointBefore.requests);
+  } finally {await afterRestart.stop();}
+  await primary.pause();
+  assert.equal(await manager().tick(),"operator_paused");
+  await manager().start("resume");
   assert.equal((await manager().status()).run.phase,1);
   for(let i=0;i<12&&(await manager().status()).run.phase<4;i++) await manager().tick();
   assert.equal((await manager().status()).run.phase,4);
@@ -102,6 +125,19 @@ test("additive migration, checklist outcomes, author evidence, and durable guard
   const {rows}=await pool.query(`SELECT old_values->>'rr_priority' AS old,
    new_values->>'rr_priority' AS new,event_at FROM kaiten_observed_changes WHERE card_id=20`);
   assert.deepEqual(rows,[{old:"218940",new:"218941",event_at:null}]);
+  await pool.query(`UPDATE kaiten_cards SET data='{"children_ids":[99],"tag_ids":[88]}' WHERE id=21`);
+  const deletion=await runEnrichment({pool,config,mode:"pending",ids:["21"],force:true,sources:["detail","children","tags","checklists"],wait,
+   fetcher:async url=>url.pathname.endsWith("/21")?Response.json({id:21,tag_ids:[],children_ids:[],checklists:[{id:9,items:[{}]}]}):Response.json({id:9,items:[{}]})});
+  assert.equal(deletion.error,1);
+  assert.deepEqual((await pool.query(`SELECT payload,result FROM kaiten_enrichment_sources WHERE subject='21'
+   AND source IN ('children','tags') ORDER BY source`)).rows,[{payload:[],result:"empty"},{payload:[],result:"empty"}]);
+  await runEnrichment({pool,config,mode:"pending",ids:["21"],force:true,sources:["children"],wait,fetcher:async()=>new Response(null,{status:403})});
+  assert.equal((await readKaitenCoverage(pool,15)).external_relation_ids,0);
+  const badAuthorFetch=async()=>Response.json([{id:44,card_id:21,changed:"2025-01-01T00:00:00Z",author_id:0}]);
+  await loadCardHistory({pool,config,cardId:"21",fetcher:badAuthorFetch,wait});
+  await loadCardHistory({pool,config,cardId:"21",fetcher:badAuthorFetch,wait});
+  assert.deepEqual((await pool.query("SELECT event_id,author_id,author_checked_at,author_field_present FROM kaiten_location_events WHERE card_id=21")).rows,
+   [{event_id:"44",author_id:null,author_checked_at:null,author_field_present:true}]);
   throttled=true;
   let result=await manager().start();
   for(let i=0;i<8&&result!=="429";i++) result=await manager().tick();

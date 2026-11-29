@@ -15,7 +15,7 @@ export async function loadCardHistory({pool, config, cardId, fetcher, wait, onSa
  let events;
  let status;
  let result;
- let retryAfter;
+ let retryAfter,reason;
  try {
   events = await listKaitenLocations({base, token, cardId, fetcher, wait});
   status = 200;
@@ -23,6 +23,7 @@ export async function loadCardHistory({pool, config, cardId, fetcher, wait, onSa
  } catch (error) {
   status = error.status ?? null;
   retryAfter = error.retryAfter;
+  reason=error.reason??"http";
   result = status === 403 ? "forbidden" : status === 404 ? "not_found" : "error";
  }
  let inserted = 0;
@@ -44,10 +45,13 @@ export async function loadCardHistory({pool, config, cardId, fetcher, wait, onSa
     WHERE old.space_id=$1 AND old.card_id=$2 AND old.event_id=e.event_id
       AND old.author_id IS NULL AND e.author_id IS NOT NULL`,[spaceId,cardId,JSON.stringify(events)]);
    if (observeAuthors) await client.query(`UPDATE kaiten_location_events old
-    SET author_checked_at=now(), author_field_present=COALESCE(old.author_field_present,false) OR e.author_field_present
-    FROM jsonb_to_recordset($3) AS e(event_id bigint,author_field_present boolean)
+    SET author_checked_at=CASE WHEN e.author_invalid THEN old.author_checked_at ELSE now() END,
+        author_field_present=CASE WHEN old.author_checked_at IS NULL THEN e.author_field_present
+         ELSE COALESCE(old.author_field_present,false) OR e.author_field_present END
+    FROM jsonb_to_recordset($3) AS e(event_id bigint,author_field_present boolean,author_invalid boolean)
     WHERE old.space_id=$1 AND old.card_id=$2 AND old.event_id=e.event_id
-      AND (old.author_checked_at IS NULL OR (e.author_field_present AND NOT old.author_field_present))`,
+      AND ((e.author_invalid AND old.author_id IS NULL AND old.author_checked_at IS NULL AND old.author_field_present IS DISTINCT FROM true)
+        OR (NOT e.author_invalid AND (old.author_checked_at IS NULL OR (e.author_field_present AND NOT old.author_field_present))))`,
     [spaceId,cardId,JSON.stringify(events)]);
 
   }
@@ -60,7 +64,7 @@ export async function loadCardHistory({pool, config, cardId, fetcher, wait, onSa
        ${authors?"authors_checked_at=COALESCE(EXCLUDED.authors_checked_at,kaiten_history_loads.authors_checked_at),":""}
        result=EXCLUDED.result,http_status=EXCLUDED.http_status`, [spaceId,cardId,Boolean(events),result,status,attemptedAt]);
   await client.query("COMMIT");
-  onSaved?.({inserted,received:events?.length ?? 0,status,retryAfter});
+  onSaved?.({inserted,received:events?.length ?? 0,status,retryAfter,reason,invalidAuthors:events?.filter(e=>e.author_invalid).length??0});
   return result;
  } catch (error) {
   await client.query("ROLLBACK");
@@ -111,14 +115,17 @@ export async function refreshHistory({pool, config, mode = "pending", ids = [], 
    try {
     while (!failed && !shouldStop?.() && next < rows.length) {
      const {id: cardId} = rows[next++];
-     let status,retryAfter;
+     let status,retryAfter,reason;
      const result = await loadCardHistory({pool,config,cardId,fetcher:pacedFetch,wait,authors,observeAuthors,onSaved: row => {
       inserted += row.inserted;
       received += row.received;
       status = row.status;
       retryAfter = row.retryAfter;
+      reason=row.reason;
+      if(row.invalidAuthors) totals.invalidAuthors=(totals.invalidAuthors??0)+row.invalidAuthors;
      }});
      totals[result]++;
+     if(reason) {const key=reason==="http"?"http_"+status:reason;totals[key]=(totals[key]??0)+1;}
      if (stopOnRateLimit && [401,429].includes(status)) failed=true;
      processed++;
      onProgress?.({...totals,processed,inserted,received,status,result,retryAfter});

@@ -94,7 +94,7 @@ test("enrichment versions dictionaries, resumes changed sources and fills only m
   assert.equal((await run("pending")).requests,0);
   assert.equal((await pool.query("SELECT payload FROM kaiten_enrichment_sources WHERE source='detail'")).rows[0].payload.description,"Description");
   assert.equal((await pool.query("SELECT payload FROM kaiten_enrichment_sources WHERE source='detail'")).rows[0].payload.properties,undefined);
-  assert.deepEqual((await pool.query("SELECT payload FROM kaiten_enrichment_sources WHERE source='tags' AND subject='20'")).rows[0].payload,[]);
+  assert.deepEqual((await pool.query("SELECT payload FROM kaiten_enrichment_sources WHERE source='tags' AND subject='20'")).rows[0].payload,["6"]);
   commentsDenied=true;
   await run("pending","20");
   const comments=(await pool.query("SELECT result,payload FROM kaiten_enrichment_sources WHERE source='comments'")).rows[0];
@@ -199,7 +199,7 @@ test("admin workflow gates stages, preserves progress on stop, resumes and verif
   const state=await resumed.status();
   assert.equal(state.ids.length,8);
   assert.ok(state.verification.rows.every(row=>row.recorded===8));
-  assert.equal((await pool.query("SELECT count(*)::int AS n FROM kaiten_enrichment_sources WHERE subject ~ '^[0-9]+$'")).rows[0].n,64);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM kaiten_enrichment_sources WHERE subject ~ '^[0-9]+$' AND source NOT IN ('children_confirmed','tags_confirmed')")).rows[0].n,64);
  } finally {
   await pool.end();
   await admin.query("DROP DATABASE IF EXISTS "+schema);
