@@ -35,19 +35,17 @@ export async function storageCheck(db){
 }
 
 async function writeState(db,{space,subject,source,payload,version=null,result,status,startedAt}){
- // Keep the old array shape. The result marks an explicit empty observation,
- // while legacy empty results can mean the endpoint matched the primary card.
- const persistedResult=result==="empty"&&["children","tags"].includes(source)?"ok":result;
  const success=result==="ok"||result==="empty";
  await db.query(`INSERT INTO kaiten_enrichment_sources
  (space_id,subject,source,payload,last_success_at,source_version,last_attempt_at,result,http_status)
- VALUES($1,$2,$3,$4,CASE WHEN $5 THEN clock_timestamp() END,$6,$7,$8,$9)
+ SELECT $1,$2,source,CASE WHEN source=$3 THEN $4::jsonb END,CASE WHEN $5 THEN statement_timestamp() END,$6,$7,$8,$9
+ FROM unnest(CASE WHEN $5 AND $3 IN ('children','tags') THEN ARRAY[$3,$3||'_confirmed'] ELSE ARRAY[$3] END) source
  ON CONFLICT(space_id,subject,source) DO UPDATE SET
  payload=CASE WHEN $5 THEN excluded.payload ELSE kaiten_enrichment_sources.payload END,
  last_success_at=COALESCE(excluded.last_success_at,kaiten_enrichment_sources.last_success_at),
  source_version=CASE WHEN $5 THEN excluded.source_version ELSE kaiten_enrichment_sources.source_version END,
  last_attempt_at=excluded.last_attempt_at,result=excluded.result,http_status=excluded.http_status`,
- [space,subject,source,payload===null?null:JSON.stringify(payload),success,version,startedAt,persistedResult,status]);
+ [space,subject,source,payload===null?null:JSON.stringify(payload),success,version,startedAt,result,status]);
 }
 
 async function saveDictionary(pool,space,source,items,startedAt){

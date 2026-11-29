@@ -130,7 +130,9 @@ test("additive migration, checklist outcomes, author evidence, and durable guard
    fetcher:async url=>url.pathname.endsWith("/21")?Response.json({id:21,tag_ids:[],children_ids:[],checklists:[{id:9,items:[{}]}]}):Response.json({id:9,items:[{}]})});
   assert.equal(deletion.error,1);
   assert.deepEqual((await pool.query(`SELECT payload,result FROM kaiten_enrichment_sources WHERE subject='21'
-   AND source IN ('children','tags') ORDER BY source`)).rows,[{payload:[],result:"ok"},{payload:[],result:"ok"}]);
+   AND source IN ('children','tags') ORDER BY source`)).rows,[{payload:[],result:"empty"},{payload:[],result:"empty"}]);
+  await runEnrichment({pool,config,mode:"pending",ids:["21"],force:true,sources:["children"],wait,fetcher:async()=>new Response(null,{status:403})});
+  assert.equal((await readKaitenCoverage(pool,15)).external_relation_ids,0);
   const badAuthorFetch=async()=>Response.json([{id:44,card_id:21,changed:"2025-01-01T00:00:00Z",author_id:0}]);
   await loadCardHistory({pool,config,cardId:"21",fetcher:badAuthorFetch,wait});
   await loadCardHistory({pool,config,cardId:"21",fetcher:badAuthorFetch,wait});

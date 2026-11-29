@@ -31,9 +31,12 @@ async function captureSnapshots(db,space,ids){
   FROM kaiten_cards c LEFT JOIN kaiten_enrichment_sources d ON d.space_id=c.space_id AND d.subject=c.id::text AND d.source='detail'
   LEFT JOIN LATERAL (
    SELECT jsonb_object_agg(source,CASE
-    WHEN source='children' AND payload='[]' AND result<>'ok' THEN COALESCE(c.data->'children_ids','[]')
+    WHEN source='children' AND payload='[]' AND NOT EXISTS (
+     SELECT FROM kaiten_enrichment_sources m WHERE m.space_id=k.space_id AND m.subject=k.subject
+      AND m.source='children_confirmed' AND m.last_success_at=k.last_success_at AND m.source_version=k.source_version
+    ) THEN COALESCE(c.data->'children_ids','[]')
     ELSE payload END) AS values
-   FROM kaiten_enrichment_sources WHERE space_id=c.space_id AND subject=c.id::text
+   FROM kaiten_enrichment_sources k WHERE space_id=c.space_id AND subject=c.id::text
      AND source IN ('members','children','blockers','checklists') AND last_success_at IS NOT NULL
   ) s ON TRUE WHERE c.space_id=$1 AND c.id=ANY($2::bigint[])
  ), changes AS (

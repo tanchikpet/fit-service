@@ -21,11 +21,14 @@ export async function readKaitenCoverage(db,space){
   SELECT c.id,field,value FROM cards c
   LEFT JOIN state child ON child.subject=c.id::text AND child.source='children'
    AND child.source_version=COALESCE(extract(epoch FROM c.updated_at)::text,'')
+  LEFT JOIN state child_confirmed ON child_confirmed.subject=c.id::text AND child_confirmed.source='children_confirmed'
+   AND child_confirmed.source_version=child.source_version
+   AND child_confirmed.last_success_at=child.last_success_at
   LEFT JOIN state detail ON detail.subject=c.id::text AND detail.source='detail'
    AND detail.source_version=COALESCE(extract(epoch FROM c.updated_at)::text,'')
   CROSS JOIN LATERAL (VALUES
    ('parents',COALESCE(detail.payload->'parents_ids',c.data->'parents_ids')),
-   ('children',COALESCE(CASE WHEN child.result='ok' THEN child.payload ELSE NULLIF(child.payload,'[]') END,c.data->'children_ids'))) j(field,entries)
+   ('children',COALESCE(CASE WHEN child_confirmed.subject IS NOT NULL THEN child.payload ELSE NULLIF(child.payload,'[]') END,c.data->'children_ids'))) j(field,entries)
   CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(entries)='array' THEN entries ELSE '[]' END) AS value
  ), dictionary AS (
   SELECT source,entity_id,COALESCE(value->>'name',value->>'title') AS label
@@ -53,9 +56,8 @@ export async function readKaitenCoverage(db,space){
     'members',count(*) FILTER(WHERE member_ids<>'[]'),'priority',count(rr))
    FROM cards) AS fields,
   (SELECT jsonb_agg(t ORDER BY source,result,http_status) FROM (
-   SELECT source,CASE WHEN source IN ('children','tags') AND result='ok' AND payload='[]' THEN 'empty' ELSE result END AS result,
-    http_status,count(*)::int AS total,count(last_success_at)::int AS saved
-   FROM state GROUP BY 1,2,3) t) AS sources,
+   SELECT source,result,http_status,count(*)::int AS total,count(last_success_at)::int AS saved
+   FROM state WHERE source NOT IN ('children_confirmed','tags_confirmed') GROUP BY 1,2,3) t) AS sources,
   (SELECT count(*)::int FROM failures WHERE sources=7) AS common_forbidden,
   (SELECT count(*)::int FROM failures f JOIN kaiten_history_loads h ON h.space_id=$1 AND h.card_id::text=f.subject
    WHERE sources=7 AND h.http_status=403) AS common_forbidden_with_history,

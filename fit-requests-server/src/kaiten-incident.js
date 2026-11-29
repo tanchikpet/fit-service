@@ -17,9 +17,11 @@ export async function inspectKaitenIncident({pool,config,fetcher=fetch,signal=Ab
    SELECT e.source,e.result,e.http_status,e.last_attempt_at,
     CASE e.source WHEN 'children' THEN c.data->'children_ids'
      WHEN 'tags' THEN c.data->'tag_ids' WHEN 'links' THEN c.data->'external_links' END AS raw_values,
-    e.payload, e.source_version=COALESCE(extract(epoch FROM c.updated_at)::text,'') AS same_version
+    e.payload, confirmed.subject IS NOT NULL AS confirmed, e.source_version=COALESCE(extract(epoch FROM c.updated_at)::text,'') AS same_version
    FROM kaiten_enrichment_sources e JOIN kaiten_cards c ON c.space_id=e.space_id AND c.id::text=e.subject
-   WHERE e.space_id=$1
+   LEFT JOIN kaiten_enrichment_sources confirmed ON confirmed.space_id=e.space_id AND confirmed.subject=e.subject
+    AND confirmed.source=e.source||'_confirmed' AND confirmed.source_version=e.source_version AND confirmed.last_success_at=e.last_success_at
+   WHERE e.space_id=$1 AND e.source NOT IN ('children_confirmed','tags_confirmed')
   ), expected AS (
    SELECT DISTINCT v.source,v.id FROM kaiten_cards c CROSS JOIN LATERAL (VALUES
     ('boards',board_id::text),('types',data->>'type_id'),('select-values:428033',
@@ -52,9 +54,9 @@ export async function inspectKaitenIncident({pool,config,fetcher=fetch,signal=Ab
    (SELECT jsonb_agg(t) FROM (SELECT source,count(*)::int AS records,
     count(*) FILTER(WHERE NOT same_version)::int AS stale,
     count(*) FILTER(WHERE raw_values IS NULL)::int AS raw_missing,
-    count(*) FILTER(WHERE same_version AND raw_values IS NOT NULL AND payload='[]' AND result<>'ok' AND source IN ('children','tags'))::int AS legacy_ambiguous,
+    count(*) FILTER(WHERE same_version AND raw_values IS NOT NULL AND payload='[]' AND NOT confirmed AND source IN ('children','tags'))::int AS legacy_ambiguous,
     count(*) FILTER(WHERE same_version AND jsonb_typeof(raw_values)='array'
-     AND jsonb_typeof(payload)='array' AND (payload<>'[]' OR source='links' OR result='ok')
+     AND jsonb_typeof(payload)='array' AND (payload<>'[]' OR source='links' OR confirmed)
      AND (SELECT array_agg(DISTINCT COALESCE(x->>'id',x#>>'{}') ORDER BY COALESCE(x->>'id',x#>>'{}'))
           FROM jsonb_array_elements(CASE WHEN jsonb_typeof(raw_values)='array' THEN raw_values ELSE '[]' END) x)
        IS DISTINCT FROM (SELECT array_agg(DISTINCT COALESCE(x->>'id',x#>>'{}') ORDER BY COALESCE(x->>'id',x#>>'{}'))
