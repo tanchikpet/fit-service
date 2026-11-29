@@ -31,8 +31,7 @@ async function captureSnapshots(db,space,ids){
   FROM kaiten_cards c LEFT JOIN kaiten_enrichment_sources d ON d.space_id=c.space_id AND d.subject=c.id::text AND d.source='detail'
   LEFT JOIN LATERAL (
    SELECT jsonb_object_agg(source,CASE
-    WHEN source='children' AND jsonb_typeof(payload)='object' THEN payload->'ids'
-    WHEN source='children' AND payload='[]' THEN COALESCE(c.data->'children_ids','[]')
+    WHEN source='children' AND payload='[]' AND result<>'ok' THEN COALESCE(c.data->'children_ids','[]')
     ELSE payload END) AS values
    FROM kaiten_enrichment_sources WHERE space_id=c.space_id AND subject=c.id::text
      AND source IN ('members','children','blockers','checklists') AND last_success_at IS NOT NULL
@@ -79,6 +78,7 @@ export function makeKaitenReliability({pool,config,blocked=()=>false,
  let timer;
  let continuation;
  let stopping=false;
+ let manualContinuations=false;
  async function available(db=pool){
   const {rows:[row]}=await db.query("SELECT to_regclass('kaiten_reliability_runs') IS NOT NULL AS ready");
   return row.ready;
@@ -225,6 +225,7 @@ export function makeKaitenReliability({pool,config,blocked=()=>false,
  }
  async function start(kind="manual"){
   if (!["manual","checklists","authors","resume"].includes(kind)) throw new Error("Invalid run kind");
+  manualContinuations=true;
   const result=await tick(kind);
   if (!result) return "busy";
   return result;
@@ -233,5 +234,5 @@ export function makeKaitenReliability({pool,config,blocked=()=>false,
   schedule(){timer=setInterval(()=>resume().catch(()=>{}),60000);resume().catch(()=>{});},
   async stop(){stopping=true;clearInterval(timer);clearTimeout(continuation);await active;}
  };
- async function resume(){await tick();}
+ async function resume(){if(enabled||manualContinuations) await tick();}
 }

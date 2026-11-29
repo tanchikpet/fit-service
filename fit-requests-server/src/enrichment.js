@@ -35,6 +35,9 @@ export async function storageCheck(db){
 }
 
 async function writeState(db,{space,subject,source,payload,version=null,result,status,startedAt}){
+ // Keep the old array shape. The result marks an explicit empty observation,
+ // while legacy empty results can mean the endpoint matched the primary card.
+ const persistedResult=result==="empty"&&["children","tags"].includes(source)?"ok":result;
  const success=result==="ok"||result==="empty";
  await db.query(`INSERT INTO kaiten_enrichment_sources
  (space_id,subject,source,payload,last_success_at,source_version,last_attempt_at,result,http_status)
@@ -44,7 +47,7 @@ async function writeState(db,{space,subject,source,payload,version=null,result,s
  last_success_at=COALESCE(excluded.last_success_at,kaiten_enrichment_sources.last_success_at),
  source_version=CASE WHEN $5 THEN excluded.source_version ELSE kaiten_enrichment_sources.source_version END,
  last_attempt_at=excluded.last_attempt_at,result=excluded.result,http_status=excluded.http_status`,
- [space,subject,source,payload===null?null:JSON.stringify(payload),success,version,startedAt,result,status]);
+ [space,subject,source,payload===null?null:JSON.stringify(payload),success,version,startedAt,persistedResult,status]);
 }
 
 async function saveDictionary(pool,space,source,items,startedAt){
@@ -204,8 +207,8 @@ function cardSources(card,api){
    };
    if (Array.isArray(data.members)&&data.members.every(x=>x && apiId(x.user_id??x.id)&&[1,2].includes(x.type)))
     embed("members",()=>roles(data.members));
-   if (Array.isArray(data.tag_ids)) embed("tags",()=>({ids:idList(data.tag_ids)}));
-   if (Array.isArray(data.children_ids)) embed("children",()=>({ids:idList(data.children_ids)}));
+   if (Array.isArray(data.tag_ids)) embed("tags",()=>idList(data.tag_ids));
+   if (Array.isArray(data.children_ids)) embed("children",()=>idList(data.children_ids));
    if (Array.isArray(data.external_links)&&data.external_links.every(x=>apiId(x?.id))) embed("links",()=>linkRows(data.external_links));
    const properties=isObject(data.properties)?difference(data.properties,raw.properties??{}):null;
    if (properties&&Object.keys(properties).length) result.properties=properties;
@@ -222,8 +225,8 @@ function cardSources(card,api){
    return result;
   },
   members:async()=>roles(await api.list(base+"/members")).filter(x=>Object.keys(x).length>1),
-  tags:async()=>({ids:idList(await api.list(base+"/tags"))}),
-  children:async()=>({ids:idList(await api.list(base+"/children","offset",{broken_api:false}))}),
+  tags:async()=>idList(await api.list(base+"/tags")),
+  children:async()=>idList(await api.list(base+"/children","offset",{broken_api:false})),
   checklists:async()=>{
    const refs=card.detail_payload?.checklist_refs;
    if (Array.isArray(refs)) {
@@ -301,7 +304,7 @@ export async function refreshCardSources({pool,space,api,totals,mode,limit,cardI
     if ([401,429].includes(error.status)||(stopOnForbidden&&error.status===403&&++forbidden>=8)) throw error;
     continue;
    }
-   const result=Object.keys(payload.ids??payload).length?"ok":"empty";
+   const result=Object.keys(payload).length?"ok":"empty";
    await writeState(pool,{space,subject:card.id,source,startedAt,result,payload,
     version:card.version,status:200});
    totals[result]++;
@@ -313,7 +316,7 @@ export async function refreshCardSources({pool,space,api,totals,mode,limit,cardI
       continue;
      }
      await storageCheck(pool);
-     const kind=Object.keys(value.ids??value).length?"ok":"empty";
+     const kind=Object.keys(value).length?"ok":"empty";
      await writeState(pool,{space,subject:card.id,source:key,startedAt,result:kind,payload:value,version:card.version,status:200});
      totals[kind]++;
      await onProgress?.(kind,200,key);

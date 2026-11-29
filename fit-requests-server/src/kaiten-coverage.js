@@ -25,7 +25,7 @@ export async function readKaitenCoverage(db,space){
    AND detail.source_version=COALESCE(extract(epoch FROM c.updated_at)::text,'')
   CROSS JOIN LATERAL (VALUES
    ('parents',COALESCE(detail.payload->'parents_ids',c.data->'parents_ids')),
-   ('children',COALESCE(child.payload->'ids',NULLIF(child.payload,'[]'),c.data->'children_ids'))) j(field,entries)
+   ('children',COALESCE(CASE WHEN child.result='ok' THEN child.payload ELSE NULLIF(child.payload,'[]') END,c.data->'children_ids'))) j(field,entries)
   CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(entries)='array' THEN entries ELSE '[]' END) AS value
  ), dictionary AS (
   SELECT source,entity_id,COALESCE(value->>'name',value->>'title') AS label
@@ -53,7 +53,8 @@ export async function readKaitenCoverage(db,space){
     'members',count(*) FILTER(WHERE member_ids<>'[]'),'priority',count(rr))
    FROM cards) AS fields,
   (SELECT jsonb_agg(t ORDER BY source,result,http_status) FROM (
-   SELECT source,result,http_status,count(*)::int AS total,count(last_success_at)::int AS saved
+   SELECT source,CASE WHEN source IN ('children','tags') AND result='ok' AND payload='[]' THEN 'empty' ELSE result END AS result,
+    http_status,count(*)::int AS total,count(last_success_at)::int AS saved
    FROM state GROUP BY 1,2,3) t) AS sources,
   (SELECT count(*)::int FROM failures WHERE sources=7) AS common_forbidden,
   (SELECT count(*)::int FROM failures f JOIN kaiten_history_loads h ON h.space_id=$1 AND h.card_id::text=f.subject

@@ -1,3 +1,4 @@
+import {setTimeout as delay} from "node:timers/promises";
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {makeDb,setupDb,setupEnrichment,setupReliability} from "../src/db.js";
@@ -93,6 +94,15 @@ test("additive migration, checklist outcomes, author evidence, and durable guard
   const outcomes=await Promise.all([primary.start(),other.start()]);
   assert.equal(outcomes.filter(value=>value==="progress").length,1);
   assert.equal((await manager().status()).run.phase,0);
+  const afterRestart=manager();
+  const checkpointBefore=(await afterRestart.status()).run;
+  afterRestart.schedule();
+  try {
+   await delay(100);
+   const checkpointAfter=(await afterRestart.status()).run;
+   assert.equal(checkpointAfter.batches,checkpointBefore.batches);
+   assert.equal(checkpointAfter.requests,checkpointBefore.requests);
+  } finally {await afterRestart.stop();}
   await primary.pause();
   assert.equal(await manager().tick(),"operator_paused");
   await manager().start("resume");
@@ -119,8 +129,8 @@ test("additive migration, checklist outcomes, author evidence, and durable guard
   const deletion=await runEnrichment({pool,config,mode:"pending",ids:["21"],force:true,sources:["detail","children","tags","checklists"],wait,
    fetcher:async url=>url.pathname.endsWith("/21")?Response.json({id:21,tag_ids:[],children_ids:[],checklists:[{id:9,items:[{}]}]}):Response.json({id:9,items:[{}]})});
   assert.equal(deletion.error,1);
-  assert.deepEqual((await pool.query(`SELECT payload FROM kaiten_enrichment_sources WHERE subject='21'
-   AND source IN ('children','tags') ORDER BY source`)).rows,[{payload:{ids:[]}},{payload:{ids:[]}}]);
+  assert.deepEqual((await pool.query(`SELECT payload,result FROM kaiten_enrichment_sources WHERE subject='21'
+   AND source IN ('children','tags') ORDER BY source`)).rows,[{payload:[],result:"ok"},{payload:[],result:"ok"}]);
   const badAuthorFetch=async()=>Response.json([{id:44,card_id:21,changed:"2025-01-01T00:00:00Z",author_id:0}]);
   await loadCardHistory({pool,config,cardId:"21",fetcher:badAuthorFetch,wait});
   await loadCardHistory({pool,config,cardId:"21",fetcher:badAuthorFetch,wait});

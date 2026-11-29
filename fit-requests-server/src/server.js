@@ -112,8 +112,11 @@ const server=http.createServer(async(req,res)=>{
     try {
       const status=await reliability.status();
       if(!status.available){send(res,409,{error:"Диагностика требует миграцию 003"});return}
-      const report={...await inspectKaitenIncident({pool,config}),queues:await reliability.queueCounts()};
-      analyticsHtml(res,shell(`<main><h1>Диагностика контрольного прохода</h1><p>Проверка только на чтение. Отчёт содержит агрегаты и результаты ограниченной выборки.</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${escapeHtml(JSON.stringify(report,null,2))}</pre><a href="/app/analytics#kaiten-sync">Вернуться к синхронизации</a></main>`));
+      const report={generatedAt:new Date().toISOString(),...await inspectKaitenIncident({pool,config}),queues:await reliability.queueCounts()};
+      const content=JSON.stringify(report,null,2);
+      const download="data:application/json;charset=utf-8,"+encodeURIComponent(content);
+      const filename="kaiten-diagnostics-"+report.generatedAt.replace(/[:.]/g,"-")+".json";
+      analyticsHtml(res,shell(`<main><h1>Диагностика контрольного прохода</h1><p>Проверка только на чтение. Отчёт содержит агрегаты и результаты ограниченной выборки.</p><p><a class="button" href="${escapeHtml(download)}" download="${filename}">Скачать отчёт JSON</a></p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${escapeHtml(content)}</pre><a href="/app/analytics#kaiten-sync">Вернуться к синхронизации</a></main>`));
     }
     catch(error){if(!error.status)throw error;send(res,error.status,{error:"Загрузчик занят"});}
     finally{incidentRunning=false;}

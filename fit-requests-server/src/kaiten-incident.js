@@ -52,13 +52,13 @@ export async function inspectKaitenIncident({pool,config,fetcher=fetch,signal=Ab
    (SELECT jsonb_agg(t) FROM (SELECT source,count(*)::int AS records,
     count(*) FILTER(WHERE NOT same_version)::int AS stale,
     count(*) FILTER(WHERE raw_values IS NULL)::int AS raw_missing,
-    count(*) FILTER(WHERE same_version AND raw_values IS NOT NULL AND payload='[]' AND source IN ('children','tags'))::int AS legacy_ambiguous,
+    count(*) FILTER(WHERE same_version AND raw_values IS NOT NULL AND payload='[]' AND result<>'ok' AND source IN ('children','tags'))::int AS legacy_ambiguous,
     count(*) FILTER(WHERE same_version AND jsonb_typeof(raw_values)='array'
-     AND (jsonb_typeof(payload)='object' OR jsonb_typeof(payload)='array' AND (payload<>'[]' OR source='links'))
+     AND jsonb_typeof(payload)='array' AND (payload<>'[]' OR source='links' OR result='ok')
      AND (SELECT array_agg(DISTINCT COALESCE(x->>'id',x#>>'{}') ORDER BY COALESCE(x->>'id',x#>>'{}'))
           FROM jsonb_array_elements(CASE WHEN jsonb_typeof(raw_values)='array' THEN raw_values ELSE '[]' END) x)
        IS DISTINCT FROM (SELECT array_agg(DISTINCT COALESCE(x->>'id',x#>>'{}') ORDER BY COALESCE(x->>'id',x#>>'{}'))
-          FROM jsonb_array_elements(CASE WHEN jsonb_typeof(payload->'ids')='array' THEN payload->'ids' WHEN jsonb_typeof(payload)='array' THEN payload ELSE '[]' END) x))::int AS different_ids
+          FROM jsonb_array_elements(CASE WHEN jsonb_typeof(payload)='array' THEN payload ELSE '[]' END) x))::int AS different_ids
     FROM compared WHERE source IN ('children','links','tags') GROUP BY 1) t) AS comparisons`,[space]);
   const {rows:sample}=await db.query(`SELECT id FROM (
    SELECT c.id,row_number() OVER(PARTITION BY c.board_id ORDER BY h.last_attempt_at DESC,c.id) AS position
