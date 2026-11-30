@@ -5,11 +5,13 @@ import {HISTORY_LOCK} from "./history.js";
 
 export async function inspectKaitenIncident({pool,config,fetcher=fetch,signal=AbortSignal.timeout(25000)}){
  const db=await pool.connect();
+ let locked=false,discard=false;
  try {
   await db.query("BEGIN READ ONLY");
   await db.query("SET LOCAL statement_timeout='5s'");
-  const {rows:[lock]}=await db.query("SELECT pg_try_advisory_xact_lock($1) AS free",[HISTORY_LOCK]);
-  if (!lock.free) throw Object.assign(new Error("Загрузчик занят"),{status:409});
+  const {rows:[lock]}=await db.query("SELECT pg_try_advisory_lock($1) AS free",[HISTORY_LOCK]);
+  locked=lock.free;
+  if (!locked) throw Object.assign(new Error("Загрузчик занят"),{status:409});
   const space=config.spaceId;
   const {rows:[summary]}=await db.query(`WITH run AS (
    SELECT started_at,finished_at FROM kaiten_reliability_runs WHERE space_id=$1 AND kind='manual'
@@ -48,7 +50,8 @@ export async function inspectKaitenIncident({pool,config,fetcher=fetch,signal=Ab
     count(*) FILTER(WHERE d.entity_id IS NOT NULL AND COALESCE(d.value->>'name',d.value->>'title',d.value->>'value','')='')::int AS without_name
     FROM expected e LEFT JOIN LATERAL (
      SELECT entity_id,value FROM kaiten_dictionary_versions d WHERE d.space_id=$1 AND d.entity_id=e.id
-      AND d.replaced_at IS NULL AND (d.source=e.source OR e.source='properties' AND d.source='property:'||e.id)
+      AND d.replaced_at IS NULL AND (d.source=e.source OR e.source='properties' AND d.source='property:'||e.id
+       OR e.source='select-values:428033' AND d.source='catalog-values:428033')
      ORDER BY (d.source=e.source) DESC LIMIT 1
     ) d ON TRUE GROUP BY 1) t) AS dictionary_coverage,
    (SELECT jsonb_agg(t) FROM (SELECT source,count(*)::int AS records,
@@ -62,18 +65,24 @@ export async function inspectKaitenIncident({pool,config,fetcher=fetch,signal=Ab
        IS DISTINCT FROM (SELECT array_agg(DISTINCT COALESCE(x->>'id',x#>>'{}') ORDER BY COALESCE(x->>'id',x#>>'{}'))
           FROM jsonb_array_elements(CASE WHEN jsonb_typeof(payload)='array' THEN payload ELSE '[]' END) x))::int AS different_ids
     FROM compared WHERE source IN ('children','links','tags') GROUP BY 1) t) AS comparisons`,[space]);
-  const {rows:sample}=await db.query(`SELECT id FROM (
-   SELECT c.id,row_number() OVER(PARTITION BY c.board_id ORDER BY h.last_attempt_at DESC,c.id) AS position
+  const {rows:sample}=await db.query(`WITH candidates AS (
+   SELECT c.id,c.board_id,h.last_attempt_at,EXISTS (SELECT FROM kaiten_location_events e
+    WHERE e.space_id=c.space_id AND e.card_id=c.id AND e.author_id IS NULL AND e.author_checked_at IS NULL
+     AND e.author_field_present) AS invalid_authors,h.result='error' AS failed
    FROM kaiten_history_loads h JOIN kaiten_cards c ON c.space_id=h.space_id AND c.id=h.card_id
-   WHERE h.space_id=$1 AND h.result='error'
-  ) candidates ORDER BY position,id LIMIT 6`,[space]);
+   WHERE h.space_id=$1
+  ), ranked AS (
+   SELECT *,row_number() OVER(PARTITION BY invalid_authors,board_id ORDER BY last_attempt_at DESC,id) AS position
+   FROM candidates WHERE invalid_authors OR failed
+  )
+  SELECT id,invalid_authors FROM ranked ORDER BY invalid_authors DESC,position,id LIMIT 6`,[space]);
   const {rows:checklists}=await db.query(`SELECT c.id FROM kaiten_enrichment_sources e JOIN kaiten_cards c
    ON c.space_id=e.space_id AND c.id::text=e.subject WHERE e.space_id=$1 AND e.source='checklists'
    AND e.result IN ('error','empty') ORDER BY e.last_attempt_at DESC,c.id LIMIT 3`,[space]);
   await db.query("COMMIT");
   const historyProbe=[];
   let requests=0;
-  for (const {id} of sample) {
+  for (const {id,invalid_authors} of sample) {
    if (requests) await delay(250,undefined,{signal}).catch(()=>{});
    if (signal.aborted) break;
    try {
@@ -83,7 +92,9 @@ export async function inspectKaitenIncident({pool,config,fetcher=fetch,signal=Ab
       requests++;
       return fetcher(url,{...options,signal:AbortSignal.any([options.signal,signal,AbortSignal.timeout(3500)])});
      }});
-    historyProbe.push({http:200,events:rows.length,invalidAuthors:rows.filter(r=>r.author_invalid).length,
+    const authorIssues={};
+    for (const row of rows) if(row.author_issue) authorIssues[row.author_issue]=(authorIssues[row.author_issue]??0)+1;
+    historyProbe.push({cohort:invalid_authors?"invalid_author":"failed_history",http:200,authorIssues,events:rows.length,invalidAuthors:rows.filter(r=>r.author_invalid).length,
      missingAuthorField:rows.filter(r=>!r.author_field_present).length});
    } catch(error) {
     historyProbe.push({http:error.status??null,reason:error.reason??"http"});
@@ -111,5 +122,8 @@ export async function inspectKaitenIncident({pool,config,fetcher=fetch,signal=Ab
  } catch(error) {
   await db.query("ROLLBACK").catch(()=>{});
   throw error;
- } finally {db.release();}
+ } finally {
+  if(locked) try {await db.query("SELECT pg_advisory_unlock($1)",[HISTORY_LOCK]);} catch {discard=true;}
+  db.release(discard);
+ }
 }

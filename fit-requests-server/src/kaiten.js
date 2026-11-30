@@ -41,6 +41,19 @@ function optionalAuthor(value) {
  try {return locationId(value);} catch {return null;}
 }
 
+function invalidAuthorReason(value){
+ if (value===0||value==="0") return "zero";
+ if (typeof value==="number"||typeof value==="string") {
+  if (/^-\d+$/.test(String(value))) return "negative";
+  if (/^\d+$/.test(String(value))) {
+   if (!/^0/.test(String(value))) return "out_of_range";
+   return "invalid_integer";
+  }
+  return "invalid_integer";
+ }
+ return "wrong_type";
+}
+
 export async function listKaitenLocations({base, token, cardId, fetcher = fetch,
  wait = ms => new Promise(resolve => setTimeout(resolve, ms)), maxAttempts=4}) {
  const url = new URL(base + "/api/latest/cards/" + locationId(cardId) + "/location-history");
@@ -73,7 +86,8 @@ export async function listKaitenLocations({base, token, cardId, fetcher = fetch,
      board_id: locationId(event.board_id, true), column_id: locationId(event.column_id, true),
      subcolumn_id: locationId(event.subcolumn_id, true), lane_id: locationId(event.lane_id, true),
      sprint_id: locationId(event.sprint_id, true), author_id: author, author_field_present: Object.hasOwn(event,"author_id"),
-     author_invalid: event.author_id!=null&&author===null, condition: event.condition ?? null
+     author_invalid: event.author_id!=null&&author===null,
+     author_issue: event.author_id!=null&&author===null?invalidAuthorReason(event.author_id):null, condition: event.condition ?? null
     };
    });} catch {throw Object.assign(new Error("Invalid history event"),{reason:"invalid_event"});}
   }
