@@ -6,7 +6,7 @@ import {runEnrichment} from "../src/enrichment.js";
 import {makeEnrichmentMigration} from "../src/enrichment-migration.js";
 import {inspectKaitenIncident} from "../src/kaiten-incident.js";
 import {loadCardHistory} from "../src/history.js";
-import {dailySlot,makeKaitenReliability} from "../src/kaiten-reliability.js";
+import {dailySlot,elapsedRunSeconds,makeKaitenReliability} from "../src/kaiten-reliability.js";
 import {readKaitenCoverage} from "../src/kaiten-coverage.js";
 
 const config={spaceId:15,kaitenBase:"https://example.kaiten.ru",kaitenToken:"fixture"};
@@ -16,6 +16,14 @@ test("daily window opens at 06:00 Novosibirsk",()=>{
  assert.equal(dailySlot(new Date("2026-11-28T22:59:59Z")).slot,"2026-11-28");
  assert.equal(dailySlot(new Date("2026-11-28T23:00:00Z")).slot,"2026-11-29");
  assert.equal(dailySlot(new Date("2026-11-28T23:00:00Z")).next.toISOString(),"2026-11-29T23:00:00.000Z");
+});
+
+test("stopped and resumed elapsed time excludes time on hold",()=>{
+ const start=new Date("2026-11-29T23:00:00Z");
+ const paused=new Date("2026-11-29T23:01:30Z");
+ assert.equal(elapsedRunSeconds({started_at:start,outcome:{operatorPaused:true,operatorPausedAt:paused}},new Date("2026-11-30")),90);
+ assert.equal(elapsedRunSeconds({started_at:start,finished_at:"2026-11-29T23:05:00Z",outcome:{operatorPauseMs:180000}}),120);
+ assert.equal(elapsedRunSeconds({started_at:start,outcome:{operatorPaused:true,changed:{activeMs:5000}}}),5);
 });
 
 test("additive migration, checklist outcomes, author evidence, and durable guarded runs",
@@ -144,14 +152,71 @@ test("additive migration, checklist outcomes, author evidence, and durable guard
   assert.equal(result,"429");
   assert.equal(await manager().tick(),"deferred");
   assert.ok((await manager().status()).run.outcome.retryAfter>Date.now()+3500000);
-  await pool.query("UPDATE kaiten_reliability_runs SET finished_at=now() WHERE kind='manual'");
+  const retryAt=(await manager().status()).run.outcome.retryAfter;
+  throttled=false;
+  const retryWorker=makeKaitenReliability({pool,config,databaseLimit,fetcher,wait,enabled:true,
+   now:()=>new Date(retryAt+1000)});
+  assert.equal(await retryWorker.tick(),"progress");
+  for(let i=0;i<10&&!(await retryWorker.status()).run.finished_at;i++) await retryWorker.tick();
+  assert.ok((await retryWorker.status()).run.finished_at);
+  assert.equal((await retryWorker.status()).run.outcome.paused,undefined);
   await pool.query(`INSERT INTO kaiten_reliability_runs(space_id,kind,slot,started_at,finished_at,database_before)
    VALUES (15,'daily',$1,now()-interval '20 minutes',now()-interval '19 minutes',0)`,[dailySlot().slot]);
+  await manager().setSchedule(false);
+  assert.equal((await manager().status()).enabled,false);
+  assert.equal((await manager().status()).runs.some(row=>row.phase===-1),false);
+  await manager().setSchedule(true);
+  assert.equal((await manager().status()).enabled,true);
   const automatic=makeKaitenReliability({pool,config,databaseLimit,fetcher,wait,enabled:true});
-  assert.equal(await automatic.tick(),"progress");
-  assert.equal((await automatic.status()).run.kind,"urgent");
-  assert.equal(await automatic.tick(),"finished");
   assert.equal(await automatic.tick(),undefined);
+  const future=new Date(dailySlot().next);
+  throttled=false;
+  const daily=()=>makeKaitenReliability({pool,config,databaseLimit,fetcher,wait,enabled:true,now:()=>future,
+   pollMs:15,continuationMs:5});
+  assert.equal(await daily().tick(),"progress");
+  await manager().setSchedule(false);
+  assert.equal(await daily().tick(),"schedule_off");
+  await manager().setSchedule(true);
+  const restarted=daily();
+  restarted.schedule();
+  try {
+   let run;
+   for(let i=0;i<150;i++){
+    run=(await restarted.status()).run;
+    if(run.finished_at) break;
+    await delay(20);
+   }
+   assert.ok(run.finished_at,"persisted run completes automatically after restart");
+   assert.equal(run.kind,"daily");
+   assert.equal(run.slot,dailySlot(future).slot);
+   assert.equal(await restarted.tick(),undefined);
+   assert.equal((await manager().status()).enabled,true);
+   await manager().setSchedule(false);
+   assert.equal((await manager().status()).enabled,false);
+  } finally {await restarted.stop();}
+  let releaseProbe;
+  const probeGate=new Promise(resolve=>{releaseProbe=resolve;});
+  let probeStarted;
+  const entered=new Promise(resolve=>{probeStarted=resolve;});
+  const probing=inspectKaitenIncident({pool,config,fetcher:async url=>{
+   probeStarted();
+   await probeGate;
+   return url.pathname.endsWith("/21/location-history")?badAuthorFetch():fetcher(url);
+  }});
+  await entered;
+  try {await assert.rejects(inspectKaitenIncident({pool,config,fetcher}),{status:409});}
+  finally {releaseProbe();}
+  const checked=await probing;
+  assert.ok(checked.probe.history.some(item=>item.authorIssues?.zero===1));
+  await pool.query(`INSERT INTO kaiten_dictionary_versions(space_id,source,entity_id,value,first_observed_at,last_observed_at)
+   VALUES (15,'catalog-values:428033','218941','{"value":"Средний"}',now(),now())`);
+  await pool.query(`UPDATE kaiten_enrichment_sources SET http_status=NULL WHERE subject='22' AND source='checklists'`);
+  const classified=await readKaitenCoverage(pool,15,new Date(Date.now()+1000));
+  assert.ok(classified.source_issues.some(row=>row.category==="api_limit"));
+  assert.equal(classified.distributions.find(row=>row.axis==="priority"&&row.key==="218941").label,"Средний");
+  assert.equal(classified.priority_by_group.find(row=>row.rr===218941).priority_name,"Средний");
+  assert.ok(classified.source_issues.some(row=>row.source==="checklists"&&row.category==="historical"));
+
  } finally {
   await pool.end();
   await admin.query("DROP DATABASE IF EXISTS "+name);

@@ -59,6 +59,9 @@ function analyticsHtml(res,body){
   "X-Frame-Options":"DENY","X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin"});
  res.end(body);
 }
+function kaitenOperationError(res,status,message){
+ html(res,status,shell(`<main><h1>Синхронизация Kaiten</h1><p>${escapeHtml(message)}</p><p><a href="/app/analytics#kaiten-sync">Вернуться к синхронизации</a></p></main>`));
+}
 const shell=(content,script="")=>`<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FIT Requests</title><link rel="icon" type="image/svg+xml" href="/ui/favicon.svg?v=brand-3"><style>*{box-sizing:border-box}body{margin:0;background:#f7f8fa;color:#27303a;font:14px system-ui,Arial,sans-serif}header{background:#15191f;color:#fff;padding:18px 5%;display:flex;justify-content:space-between;gap:14px;align-items:center}.logo{display:inline-flex;flex-direction:column;align-items:flex-start;gap:8px}.brand-caption{font-size:12px;line-height:1.5;color:#B6BDC7}.login-caption{margin:0 auto 24px;color:#606874;font-size:15px}.logo img{display:block;width:210px;max-width:100%;height:auto}.login-logo{display:block;width:min(100%,370px);height:auto;margin:0 auto 8px}main{max-width:1160px;margin:32px auto;padding:0 16px}.card{background:#fff;border:1px solid #e4e7ec;border-radius:14px;padding:24px;margin:18px 0}.muted{color:#747e89}a,.button{color:#fe5000}.button{display:inline-block;background:#fe5000;color:#fff;text-decoration:none;border:0;border-radius:9px;padding:11px 17px;font-weight:700;cursor:pointer}.toolbar{display:flex;gap:12px;align-items:center}.tablewrap{overflow:auto}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:13px;border-bottom:1px solid #eef0f3;max-width:470px}th{color:#7b8390;font-size:11px}input{padding:10px;border:1px solid #d9dfe6;border-radius:8px}.report-filters{display:flex;align-items:end;gap:12px;flex-wrap:wrap}.report-filters label{display:grid;gap:6px}.report-filters select{padding:10px;border:1px solid #d9dfe6;border-radius:8px;max-width:100%}@media(max-width:600px){header{padding:12px}main{margin:18px auto}.card{padding:15px}td,th{padding:8px}}</style></head><body>${content}${script}</body></html>`;
 async function dashboard(user){const cards=await pool.query("SELECT id,title,state,updated_at FROM kaiten_cards WHERE space_id=$1 ORDER BY updated_at DESC NULLS LAST,id DESC LIMIT 100",[config.spaceId]);const count=await pool.query("SELECT count(*)::int AS n FROM kaiten_cards WHERE space_id=$1",[config.spaceId]);const syncState=await pool.query("SELECT last_success_at,last_error FROM kaiten_sync_state WHERE space_id=$1",[config.spaceId]);const t=syncState.rows[0];const admin=user.role==="admin"?`<section class="card"><h2>Доступ сотрудников</h2><p class="muted">Приглашение доступно только администратору. Проверяй Telegram ID сотрудника до выдачи доступа.</p><form method="post" action="/auth/invite"><input required pattern="[0-9]{4,20}" name="telegram_id" placeholder="Telegram ID сотрудника" inputmode="numeric"><button type="submit" class="button">Пригласить</button></form></section>`:"";const rows=cards.rows.map(c=>`<tr><td>${escapeHtml(c.id)}</td><td>${escapeHtml(c.title)}</td><td>${escapeHtml(c.state??"—")}</td><td>${escapeHtml(c.updated_at?new Date(c.updated_at).toLocaleString("ru-RU"):"—")}</td></tr>`).join("");return shell(`<header><div class="logo"><img src="/ui/brand-dark.svg?v=brand-3" alt="FIT Requests"><span class="brand-caption">Заявки на web-разработку</span></div><div class="toolbar">${escapeHtml(user.display_name||user.telegram_id)} · ${user.role==="admin"?"Администратор":"Сотрудник"} <form action="/auth/logout" method="post"><button class="button" type="submit">Выйти</button></form></div></header><main><h1>Задачи Kaiten</h1><p><a class="button" href="/exports/development.csv">Скачать CSV: Разработка · В работе / Тестирование / Демо</a></p><p class="muted">Защищенный просмотр синхронизированных задач. Старый прототип заявок пока работает отдельно.</p><section class="card"><b>Всего карточек: ${count.rows[0].n}</b><p>Последняя синхронизация: ${escapeHtml(t?.last_success_at?new Date(t.last_success_at).toLocaleString("ru-RU"):"нет данных")}</p>${t?.last_error?`<p class="muted">Последняя ошибка: ${escapeHtml(t.last_error)}</p>`:""}</section><section class="card"><h2>Последние 100 обновленных карточек</h2><div class="tablewrap"><table><thead><tr><th>ID</th><th>Название</th><th>Статус</th><th>Обновлено</th></tr></thead><tbody>${rows}</tbody></table></div></section>${admin}</main>`)}
 function csvCell(value){let s=String(value??"");if(/^[\\s]*[=+@-]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'}
@@ -104,38 +107,68 @@ const server=http.createServer(async(req,res)=>{
   }
   if(path==="/app/analytics/kaiten-incident"){
     const access=historyAccess(await auth.user(req),req.method,sameOrigin(req));
-    if(access!==200||req.method!=="POST"){send(res,access===200?405:access,{error:"Нет доступа или недопустимый запрос"});return}
+    if(access!==200||req.method!=="POST"){kaitenOperationError(res,access===200?405:access,"Нет доступа или недопустимый запрос.");return}
     if(incidentRunning||reliability.busy()||enrichment.busy()||historyAdmin.busy()||diagnostics.status().running){
-      send(res,409,{error:"Уже выполняется операция Kaiten"});return
+      kaitenOperationError(res,409,"Уже выполняется операция Kaiten. Дождитесь её завершения.");return
     }
     incidentRunning=true;
     try {
       const status=await reliability.status();
-      if(!status.available){send(res,409,{error:"Диагностика требует миграцию 003"});return}
+      if(!status.available){kaitenOperationError(res,409,"Диагностика доступна после применения миграции 003.");return}
       const report={generatedAt:new Date().toISOString(),...await inspectKaitenIncident({pool,config}),queues:await reliability.queueCounts()};
+      const coverage=await readKaitenCoverage(pool,config.spaceId,status.reference);
+      report.sourceIssues=coverage.source_issues;
+      report.reference=status.reference;
+      report.coverage={cards:coverage.cards,history:coverage.history,authors:coverage.authors};
+      report.schedule={enabled:status.enabled,next:status.next};
+      report.runs=status.runs.map(row=>({kind:row.kind,startedAt:row.started_at,finishedAt:row.finished_at,
+       seconds:row.seconds,requests:row.requests,paused:row.outcome.operatorPaused===true||Boolean(row.outcome.paused)}));
+      report.rrPriority={summary:(coverage.distributions??[]).filter(row=>row.axis==="priority"),detail:coverage.priority_by_group};
       const content=JSON.stringify(report,null,2);
       const download="data:application/json;charset=utf-8,"+encodeURIComponent(content);
       const filename="kaiten-diagnostics-"+report.generatedAt.replace(/[:.]/g,"-")+".json";
-      analyticsHtml(res,shell(`<main><h1>Диагностика контрольного прохода</h1><p>Проверка только на чтение. Отчёт содержит агрегаты и результаты ограниченной выборки.</p><p><a class="button" href="${escapeHtml(download)}" download="${filename}">Скачать отчёт JSON</a></p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${escapeHtml(content)}</pre><a href="/app/analytics#kaiten-sync">Вернуться к синхронизации</a></main>`));
+      analyticsHtml(res,shell(`<main><h1>Диагностика контрольного прохода</h1><p>Проверка только на чтение. Отчёт содержит агрегаты и результаты ограниченной выборки.</p><p><a class="button" href="${escapeHtml(download)}" download="${filename}">Скачать отчёт JSON</a></p><p>Карточек ${coverage.cards} · Историй ${coverage.history.cards} · Перемещений ${coverage.authors.total}
+       · С автором ${coverage.authors.withAuthor} · С непригодным автором ${coverage.authors.invalidAuthor}.</p>
+       <p>Расписание ${status.enabled?"включено":"выключено"}.</p><p>Запросов Kaiten: ${report.probe.requests}. Историй проверено: ${report.probe.history.length} из ${report.probe.plannedHistory}. Карточек для проверки чек-листов: ${report.probe.checklists.length} из ${report.probe.plannedChecklists}.</p>
+       <ul>${report.probe.history.map((row,index)=>`<li>История ${index+1} · HTTP ${row.http??"нет ответа"} · ${row.reason?"причина: "+escapeHtml(row.reason):"событий "+row.events+", непригодных авторов "+row.invalidAuthors}</li>`).join("")}</ul>
+       <p>Для сверки источников, очередей и справочников сохраните полный отчёт.</p><a href="/app/analytics#kaiten-sync">Вернуться к синхронизации</a></main>`));
     }
-    catch(error){if(!error.status)throw error;send(res,error.status,{error:"Загрузчик занят"});}
+    catch(error){kaitenOperationError(res,error.status??503,error.status===409?"Загрузчик занят. Повторите проверку позже.":"Диагностика временно недоступна. Повторите проверку позже.");}
     finally{incidentRunning=false;}
     return
   }
+  if(path==="/app/analytics/kaiten-schedule"){
+    const access=historyAccess(await auth.user(req),req.method,sameOrigin(req));
+    if(access!==200||req.method!=="POST"){kaitenOperationError(res,access===200?405:access,"Нет доступа или недопустимый запрос.");return}
+    if(!req.headers["content-type"]?.startsWith("application/x-www-form-urlencoded")){
+      kaitenOperationError(res,415,"Недопустимый формат запроса.");return
+    }
+    const form=new URLSearchParams(await collect(req,1024));
+    const action=form.get("schedule");
+    const state=await reliability.status();
+    if(!state.available||(action==="enable"&&!state.resourceLimit)){
+      kaitenOperationError(res,409,"Настройки расписания пока недоступны.");return
+    }
+    if(!["enable","disable"].includes(action)||(action==="enable"&&form.get("confirmed")!=="yes")){
+      kaitenOperationError(res,400,"Подтвердите включение расписания.");return
+    }
+    await reliability.setSchedule(action==="enable");
+    res.writeHead(303,{Location:"/app/analytics#kaiten-sync","Cache-Control":"no-store"});res.end();return
+  }
   if(path==="/app/analytics/kaiten-sync"){
     const access=historyAccess(await auth.user(req),req.method,sameOrigin(req));
-    if(access!==200){send(res,access,{error:"Нет доступа или недопустимый запрос"});return}
-    if(req.method!=="POST"){send(res,405,{error:"method_not_allowed"});return}
+    if(access!==200){kaitenOperationError(res,access,"Нет доступа или недопустимый запрос.");return}
+    if(req.method!=="POST"){kaitenOperationError(res,405,"Этот способ запуска не поддерживается.");return}
     const state=await reliability.status();
     if(!state.available||!state.resourceLimit||reliabilityMigration.busy()){
-      send(res,409,{error:"Синхронизация занята или не готова к запуску"});return
+      kaitenOperationError(res,409,"Синхронизация занята или не готова к запуску.");return
     }
     if(!req.headers["content-type"]?.startsWith("application/x-www-form-urlencoded")){
-      send(res,415,{error:"Недопустимый формат запроса"});return
+      kaitenOperationError(res,415,"Недопустимый формат запроса.");return
     }
     const kind=new URLSearchParams(await collect(req,1024)).get("kind");
-    if(!["manual","checklists","authors","pause","resume"].includes(kind)){send(res,400,{error:"Неизвестная операция"});return}
-    if(kind!=="pause"&&(reliability.busy()||state.runs.some(run=>!run.finished_at&&run.kind!==kind&&kind!=="resume"))){send(res,409,{error:"Сначала завершите текущую операцию"});return}
+    if(!["manual","checklists","authors","pause","resume"].includes(kind)){kaitenOperationError(res,400,"Неизвестная операция.");return}
+    if(kind!=="pause"&&(reliability.busy()||state.runs.some(run=>!run.finished_at&&run.kind!==kind&&kind!=="resume"))){kaitenOperationError(res,409,"Сначала завершите текущую операцию.");return}
     if(kind==="pause") await reliability.pause();
     else reliability.start(kind).catch(()=>{});
     res.writeHead(303,{Location:"/app/analytics#kaiten-sync","Cache-Control":"no-store"});res.end();return
@@ -234,7 +267,7 @@ const server=http.createServer(async(req,res)=>{
     if(path==="/app/analytics"){
       const state=await enrichment.status();
       const status=await reliability.status();
-      const coverage=state.available?await readKaitenCoverage(pool,config.spaceId).catch(()=>null):null;
+      const coverage=state.available?await readKaitenCoverage(pool,config.spaceId,status.reference).catch(()=>null):null;
       const overview=reliabilityPanel(status,coverage,escapeHtml);
       const panels=overview+historyAdminPanel(await historyAdmin.status(),escapeHtml)+diagnosticsPanel(diagnostics.status(),escapeHtml)+
        enrichmentAdminPanel(state,escapeHtml)+(state.activity?targetedActivityPanel({report:state.activity},escapeHtml):"");

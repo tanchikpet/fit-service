@@ -146,6 +146,12 @@ test("request and Kaiten HTTP responses respect the caller's role and ownership"
   assert.equal((await request(diagnostic,{as:"one",method:"POST",body:{},form:true})).status,403);
   assert.equal((await request(diagnostic,{as:"admin",method:"POST",body:{},form:true,requestOrigin:"https://cross-origin.invalid"})).status,403);
   assert.equal((await request(diagnostic,{as:"admin"})).status,405);
+  const schedule="/app/analytics/kaiten-schedule";
+  const enableSchedule={schedule:"enable",confirmed:"yes"};
+  assert.equal((await request(schedule,{method:"POST",body:enableSchedule,form:true})).status,401);
+  assert.equal((await request(schedule,{as:"one",method:"POST",body:enableSchedule,form:true})).status,403);
+  assert.equal((await request(schedule,{as:"admin",method:"POST",body:enableSchedule,form:true,requestOrigin:"https://cross-origin.invalid"})).status,403);
+  assert.equal((await request(schedule,{as:"admin",method:"POST",body:enableSchedule,form:true})).status,409);
   const incident="/app/analytics/kaiten-incident";
   assert.equal((await request(incident,{method:"POST",body:{},form:true})).status,401);
   assert.equal((await request(incident,{as:"one",method:"POST",body:{},form:true})).status,403);

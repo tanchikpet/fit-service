@@ -4,7 +4,6 @@ import {refreshHistory,HISTORY_LOCK} from "./history.js";
 const RUN_LOCK=332384507;
 const HOUR=3600000;
 const DAY=24*HOUR;
-const urgentInterval=15*60000;
 const phases={
  daily:["changed","history_changed","repair","history","authors","checklists","dictionaries","reconcile"],
  urgent:["changed","history_changed"],
@@ -17,6 +16,15 @@ const historyPhase=phase=>["history","history_changed","authors"].includes(phase
 export function dailySlot(now=new Date()){
  const boundary=Math.floor((now.getTime()+HOUR)/DAY)*DAY-HOUR;
  return {slot:new Date(boundary+7*HOUR).toISOString().slice(0,10),next:new Date(boundary+DAY)};
+}
+
+export function elapsedRunSeconds(row,now=new Date()){
+ const end=row.finished_at??(row.outcome?.operatorPaused?
+  row.outcome.operatorPausedAt??row.started_at:now);
+ const historicalActive=row.outcome?.operatorPaused&&!row.outcome.operatorPausedAt&&!row.finished_at
+  ? Object.values(row.outcome).reduce((sum,value)=>sum+(value?.activeMs??0),0) : null;
+ const elapsed=historicalActive??(+new Date(end)-+new Date(row.started_at)-(row.outcome?.operatorPauseMs??0));
+ return Math.max(0,Math.round(elapsed/1000));
 }
 
 async function captureSnapshots(db,space,ids){
@@ -74,7 +82,7 @@ async function selectCards(db,space,phase,checkpoint,limit=6){
 }
 
 export function makeKaitenReliability({pool,config,blocked=()=>false,
- enabled=process.env.KAITEN_SYNC_DAILY==="true",databaseLimit=Number(process.env.KAITEN_SYNC_DATABASE_LIMIT_BYTES),fetcher=fetch,wait,urgentCards=Number(process.env.KAITEN_SYNC_URGENT_CARDS)}){
+ enabled=process.env.KAITEN_SYNC_DAILY==="true",databaseLimit=Number(process.env.KAITEN_SYNC_DATABASE_LIMIT_BYTES),fetcher=fetch,wait,now=()=>new Date(),pollMs=60000,continuationMs=1500,urgentCards=Number(process.env.KAITEN_SYNC_URGENT_CARDS)}){
  const space=config.spaceId;
  const urgentLimit=Number.isInteger(urgentCards)&&urgentCards>=6&&urgentCards<=12?urgentCards:6;
  let active;
@@ -86,14 +94,28 @@ export function makeKaitenReliability({pool,config,blocked=()=>false,
   const {rows:[row]}=await db.query("SELECT to_regclass('kaiten_reliability_runs') IS NOT NULL AS ready");
   return row.ready;
  }
+ function scheduleFlag(row){
+  return row?.outcome?.scheduleEnabled??enabled;
+ }
+ async function setSchedule(value){
+  // Reuse the daily run row. Phase -1 denotes settings before the first run.
+  await pool.query(`INSERT INTO kaiten_reliability_runs(space_id,kind,phase,started_at,finished_at,database_before,outcome)
+   VALUES($1,'daily',-1,clock_timestamp(),clock_timestamp(),pg_database_size(current_database()),
+    jsonb_build_object('scheduleEnabled',$2::boolean))
+   ON CONFLICT(space_id,kind) DO UPDATE SET outcome=kaiten_reliability_runs.outcome
+    ||jsonb_build_object('scheduleEnabled',$2::boolean)`,[space,value]);
+ }
  async function status(){
   if (!await available()) return {available:false};
-  const {rows:runs}=await pool.query(`SELECT *,slot::text AS slot,EXTRACT(EPOCH FROM
-   COALESCE(finished_at,clock_timestamp())-started_at)::int AS seconds FROM kaiten_reliability_runs
+  const {rows:runs}=await pool.query(`SELECT *,slot::text AS slot FROM kaiten_reliability_runs
    WHERE space_id=$1 ORDER BY started_at DESC`,[space]);
-  const run=runs.find(row=>!row.finished_at)??runs[0];
+  const scheduleEnabled=scheduleFlag(runs.find(row=>row.kind==="daily"));
+  const visible=runs.filter(row=>row.phase!==-1);
+  for (const row of visible) row.seconds=elapsedRunSeconds(row,now());
+  const run=visible.find(row=>!row.finished_at)??visible[0];
+  const reference=visible.find(row=>row.finished_at&&["manual","daily"].includes(row.kind))?.started_at??null;
   const counts=await queueCounts();
-  return {available:true,enabled,next:enabled?dailySlot().next:null,run,runs,...counts,urgentLimit,busy:!!active,
+  return {available:true,enabled:scheduleEnabled,reference,next:scheduleEnabled?dailySlot(now()).next:null,run,runs:visible,...counts,urgentLimit,busy:!!active,
    resourceLimit:Number.isSafeInteger(databaseLimit)&&databaseLimit>0};
  }
  async function queueCounts(){
@@ -112,22 +134,22 @@ export function makeKaitenReliability({pool,config,blocked=()=>false,
   return {changed,history,repair,...split};
  }
  async function pause(){
-  await pool.query(`UPDATE kaiten_reliability_runs SET outcome=outcome||'{"operatorPaused":true}'::jsonb
-   WHERE space_id=$1 AND finished_at IS NULL`,[space]);
+  await pool.query(`UPDATE kaiten_reliability_runs SET outcome=outcome||jsonb_build_object('operatorPaused',true,'operatorPausedAt',clock_timestamp())
+   WHERE space_id=$1 AND finished_at IS NULL AND NOT COALESCE((outcome->>'operatorPaused')::boolean,false)`,[space]);
  }
- async function tick(requested=null){
+ async function tick(requested=null,automatic=false){
   if (active || blocked() || stopping) return;
-  active=execute(requested);
+  active=execute(requested,automatic);
   try {
    const result=await active;
    if (timer && !stopping && result==="progress") {
     clearTimeout(continuation);
-    continuation=setTimeout(()=>resume().catch(()=>{}),1500);
+    continuation=setTimeout(()=>resume().catch(()=>{}),continuationMs);
    }
    return result;
   } finally {active=null;}
  }
- async function execute(requested){
+ async function execute(requested,automatic){
   const lock=await pool.connect();
   let acquired=false;
   let discard=false;
@@ -136,20 +158,25 @@ export function makeKaitenReliability({pool,config,blocked=()=>false,
    acquired=(await lock.query("SELECT pg_try_advisory_lock($1) AS acquired",[RUN_LOCK])).rows[0].acquired;
    if (!acquired) return "busy";
    if (!Number.isSafeInteger(databaseLimit) || databaseLimit<=0) return "resource_limit_required";
-   const {slot}=dailySlot();
+   const {slot}=dailySlot(now());
    const {rows:runs}=await lock.query("SELECT *,slot::text AS slot FROM kaiten_reliability_runs WHERE space_id=$1",[space]);
+   const previousDaily=runs.find(row=>row.kind==="daily");
+   const scheduleEnabled=scheduleFlag(previousDaily);
+   if (automatic&&!scheduleEnabled&&!manualContinuations) return;
    let run=runs.find(row=>!row.finished_at);
+   if (run?.kind==="daily"&&!scheduleEnabled) return "schedule_off";
    if (run && requested && run.kind!==requested && requested!=="resume") return "busy";
    if (requested==="resume" && !run) return "idle";
    if (run?.outcome?.operatorPaused) {
     if (!requested) return "operator_paused";
-    await lock.query("UPDATE kaiten_reliability_runs SET outcome=outcome-'operatorPaused' WHERE space_id=$1 AND kind=$2",[space,run.kind]);
+    await lock.query(`UPDATE kaiten_reliability_runs SET outcome=(outcome-'operatorPaused'-'operatorPausedAt')
+     || jsonb_build_object('operatorPauseMs', COALESCE((outcome->>'operatorPauseMs')::bigint,0)+
+      GREATEST(0,extract(epoch FROM clock_timestamp()-COALESCE((outcome->>'operatorPausedAt')::timestamptz,clock_timestamp()))*1000)::bigint)
+     WHERE space_id=$1 AND kind=$2`,[space,run.kind]);
    }
    if (run && !requested && ["401","403"].includes(run.outcome?.paused)) return "authorization";
    if (!run) {
-    const previousDaily=runs.find(row=>row.kind==="daily");
-    const previousUrgent=runs.find(row=>["urgent","daily"].includes(row.kind) && Date.now()-new Date(row.finished_at)<urgentInterval);
-    const kind=requested ?? (!enabled?null:previousDaily?.slot!==slot?"daily":previousUrgent?null:"urgent");
+    const kind=requested ?? (!scheduleEnabled?null:previousDaily?.slot!==slot?"daily":null);
     if (!kind) return;
     const {rows:[gate]}=await lock.query("SELECT pg_try_advisory_lock($1) AS free",[HISTORY_LOCK]);
     if (!gate.free) return "busy";
@@ -157,7 +184,8 @@ export function makeKaitenReliability({pool,config,blocked=()=>false,
     ({rows:[run]}=await lock.query(`INSERT INTO kaiten_reliability_runs
       (space_id,kind,slot,started_at,database_before) VALUES($1,$2,$3,clock_timestamp(),pg_database_size(current_database()))
      ON CONFLICT(space_id,kind) DO UPDATE SET slot=excluded.slot,started_at=excluded.started_at,
-      phase=0,batches=0,finished_at=NULL,outcome='{}',requests=0,database_before=excluded.database_before,database_after=NULL
+      phase=0,batches=0,finished_at=NULL,outcome=CASE WHEN kaiten_reliability_runs.outcome?'scheduleEnabled'
+       THEN jsonb_build_object('scheduleEnabled',kaiten_reliability_runs.outcome->'scheduleEnabled') ELSE '{}'::jsonb END,requests=0,database_before=excluded.database_before,database_after=NULL
      RETURNING *`,[space,kind,slot]));
    }
    const {rows:[resources]}=await lock.query(`SELECT pg_database_size(current_database()) AS bytes,
@@ -167,7 +195,7 @@ export function makeKaitenReliability({pool,config,blocked=()=>false,
     await lock.query("UPDATE kaiten_reliability_runs SET outcome=outcome||jsonb_build_object('paused','resource_limit') WHERE space_id=$1 AND kind=$2",[space,run.kind]);
     return "resource_limit";
    }
-   if (Number(run.outcome?.retryAfter)>Date.now()) return "deferred";
+   if (Number(run.outcome?.retryAfter)>+now()) return "deferred";
    const runPhases=phases[run.kind];
    const phase=runPhases[run.phase];
    let requests=0;
@@ -179,7 +207,9 @@ export function makeKaitenReliability({pool,config,blocked=()=>false,
     if (phase==="dictionaries") {
      outcome=await runEnrichment({pool,config,mode:phase,fetcher:countedFetch,wait,checkpoint:run.started_at,maxRequests:90,stopOnForbidden:true});
     } else {
-     const ids=await selectCards(lock,space,phase,run.started_at,historyPhase(phase)?12:run.kind==="urgent"?urgentLimit:6);
+     // Keep persisted phase numbering. Legacy checklist repair is explicit only.
+     const ids=run.kind==="daily"&&phase==="checklists"?[]:
+      await selectCards(lock,space,phase,run.started_at,historyPhase(phase)?12:urgentLimit);
      selected=ids.length;
      if (ids.length && historyPhase(phase)) {
       let fatal;
@@ -206,16 +236,21 @@ export function makeKaitenReliability({pool,config,blocked=()=>false,
     await lock.query(`UPDATE kaiten_reliability_runs SET phase=phase+$5::int,
      batches=CASE WHEN $5::int=1 THEN 0 ELSE batches+1 END,
      requests=requests+$6, database_after=pg_database_size(current_database()),
-     outcome=(outcome-'paused'-'retryAfter')||jsonb_build_object($2::text,COALESCE(outcome->$2::text,'{}')||$3::jsonb),
+     outcome=(outcome-'paused'-'retryAfter')||CASE WHEN outcome->>'operatorPaused'='true'
+      THEN jsonb_build_object('operatorPausedAt',clock_timestamp()) ELSE '{}'::jsonb END||jsonb_build_object($2::text,COALESCE(outcome->$2::text,'{}')||$3::jsonb),
      finished_at=CASE WHEN phase=$4 AND $5::int=1 THEN clock_timestamp() END,
      last_success_at=CASE WHEN phase=$4 AND $5::int=1 AND NOT EXISTS(
       SELECT FROM jsonb_each(outcome||jsonb_build_object($2::text,$3::jsonb)) e
       WHERE COALESCE((e.value->>'error')::int,0)+COALESCE((e.value->>'forbidden')::int,0)+COALESCE((e.value->>'not_found')::int,0)>0) THEN clock_timestamp() ELSE last_success_at END
      WHERE space_id=$1 AND kind=$7`,[space,phase,JSON.stringify(outcome),runPhases.length-1,advance?1:0,requests,run.kind]);
-    return advance&&run.phase===runPhases.length-1?"finished":"progress";
+    const finished=advance&&run.phase===runPhases.length-1;
+    if (run.kind==="daily") console.info("Kaiten daily batch completed",{
+     slot,phase,selected,requests,finished,errors:outcome.error??0});
+    return finished?"finished":"progress";
    } catch(error){
     const reason=[401,403,429].includes(error.status)?String(error.status):error.budget?"budget":"error";
-    await lock.query("UPDATE kaiten_reliability_runs SET outcome=outcome||jsonb_build_object('paused',$2::text,'retryAfter',$3::bigint), requests=requests+$5,database_after=pg_database_size(current_database()) WHERE space_id=$1 AND kind=$4",[space,reason,Date.now()+Math.max(60000,error.retryAfter??0),run.kind,requests]);
+    await lock.query("UPDATE kaiten_reliability_runs SET outcome=outcome||jsonb_build_object('paused',$2::text,'retryAfter',$3::bigint), requests=requests+$5,database_after=pg_database_size(current_database()) WHERE space_id=$1 AND kind=$4",[space,reason,+now()+Math.max(60000,error.retryAfter??0),run.kind,requests]);
+    if (run.kind==="daily") console.warn("Kaiten daily batch paused",{slot,phase,reason,requests});
     return reason;
    }
   } finally {
@@ -233,9 +268,9 @@ export function makeKaitenReliability({pool,config,blocked=()=>false,
   if (!result) return "busy";
   return result;
  }
- return {status,queueCounts,pause,busy:()=>!!active,tick,start,
-  schedule(){timer=setInterval(()=>resume().catch(()=>{}),60000);resume().catch(()=>{});},
+ return {status,queueCounts,pause,setSchedule,busy:()=>!!active,tick,start,
+  schedule(){timer=setInterval(()=>resume().catch(()=>{}),pollMs);resume().catch(()=>{});},
   async stop(){stopping=true;clearInterval(timer);clearTimeout(continuation);await active;}
  };
- async function resume(){if(enabled||manualContinuations) await tick();}
+ async function resume(){await tick(null,true);}
 }
