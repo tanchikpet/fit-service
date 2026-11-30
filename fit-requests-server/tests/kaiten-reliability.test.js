@@ -162,6 +162,11 @@ test("additive migration, checklist outcomes, author evidence, and durable guard
   assert.equal((await retryWorker.status()).run.outcome.paused,undefined);
   await pool.query(`INSERT INTO kaiten_reliability_runs(space_id,kind,slot,started_at,finished_at,database_before)
    VALUES (15,'daily',$1,now()-interval '20 minutes',now()-interval '19 minutes',0)`,[dailySlot().slot]);
+  await manager().setSchedule(false);
+  assert.equal((await manager().status()).enabled,false);
+  assert.equal((await manager().status()).runs.some(row=>row.phase===-1),false);
+  await manager().setSchedule(true);
+  assert.equal((await manager().status()).enabled,true);
   const automatic=makeKaitenReliability({pool,config,databaseLimit,fetcher,wait,enabled:true});
   assert.equal(await automatic.tick(),undefined);
   const future=new Date(dailySlot().next);
@@ -169,6 +174,9 @@ test("additive migration, checklist outcomes, author evidence, and durable guard
   const daily=()=>makeKaitenReliability({pool,config,databaseLimit,fetcher,wait,enabled:true,now:()=>future,
    pollMs:15,continuationMs:5});
   assert.equal(await daily().tick(),"progress");
+  await manager().setSchedule(false);
+  assert.equal(await daily().tick(),"schedule_off");
+  await manager().setSchedule(true);
   const restarted=daily();
   restarted.schedule();
   try {
@@ -182,6 +190,9 @@ test("additive migration, checklist outcomes, author evidence, and durable guard
    assert.equal(run.kind,"daily");
    assert.equal(run.slot,dailySlot(future).slot);
    assert.equal(await restarted.tick(),undefined);
+   assert.equal((await manager().status()).enabled,true);
+   await manager().setSchedule(false);
+   assert.equal((await manager().status()).enabled,false);
   } finally {await restarted.stop();}
   let releaseProbe;
   const probeGate=new Promise(resolve=>{releaseProbe=resolve;});

@@ -45,6 +45,11 @@ export function reliabilityPanel(state,coverage,escape){
  <p>${state.available?(run?.outcome?.operatorPaused?"Остановлено администратором":run?.outcome?.paused?escape(reasonLabel[run.outcome.paused]??"Пауза"):
   state.busy?"Выполняется партия":run?.finished_at?"Контрольный проход завершён":run?"Проход ожидает следующую партию":"Ожидает запуска"):"Требуется миграция 003"}</p>
  <p>Последний успешный проход ${format(run?.last_success_at)} · Следующий плановый ${state.enabled?format(state.next):"расписание выключено"}</p>
+ ${state.available&&state.resourceLimit?`<details><summary>Управление расписанием</summary>
+ <form method="post" action="/app/analytics/kaiten-schedule">
+ ${state.enabled?"":'<label><input type="checkbox" name="confirmed" value="yes" required> Подтверждаю суточный запуск в 06:00 НСК. Текущий пропущенный слот может догнаться.</label>'}
+ <button class="button" name="schedule" value="${state.enabled?"disable":"enable"}">${state.enabled?"Выключить расписание":"Включить расписание"}</button>
+ </form></details>`:""}
  ${coverage?`<p>Карточек в базе ${coverage.cards} · Авторов перемещений ${authors.withAuthor} из ${authors.total} · Текущие ошибки ${count("current")} · Исторические ошибки ${count("historical")} · Ограничения API ${count("api_limit")}${count("no_reference")?` · Без контрольного окна ${count("no_reference")}`:""}</p>`:""}
  ${state.available?`<p>В очереди: новые — ${state.new}, первоначально незагруженные источники — ${state.initial}, изменённые — ${state.updated}, повторы ошибок — ${state.repair}, истории — ${state.history}. Обновление данных карточек выполняется партиями до ${state.urgentLimit}.</p>`:
   '<form method="post" action="/app/analytics/kaiten-reliability-migration"><button class="button" name="action" value="prepare">Проверить готовность миграции 003</button></form>'}

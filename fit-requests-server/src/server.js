@@ -119,16 +119,41 @@ const server=http.createServer(async(req,res)=>{
       const coverage=await readKaitenCoverage(pool,config.spaceId,status.reference);
       report.sourceIssues=coverage.source_issues;
       report.reference=status.reference;
+      report.coverage={cards:coverage.cards,history:coverage.history,authors:coverage.authors};
+      report.schedule={enabled:status.enabled,next:status.next};
+      report.runs=status.runs.map(row=>({kind:row.kind,startedAt:row.started_at,finishedAt:row.finished_at,
+       seconds:row.seconds,requests:row.requests,paused:row.outcome.operatorPaused===true||Boolean(row.outcome.paused)}));
+      report.rrPriority={summary:(coverage.distributions??[]).filter(row=>row.axis==="priority"),detail:coverage.priority_by_group};
       const content=JSON.stringify(report,null,2);
       const download="data:application/json;charset=utf-8,"+encodeURIComponent(content);
       const filename="kaiten-diagnostics-"+report.generatedAt.replace(/[:.]/g,"-")+".json";
-      analyticsHtml(res,shell(`<main><h1>Диагностика контрольного прохода</h1><p>Проверка только на чтение. Отчёт содержит агрегаты и результаты ограниченной выборки.</p><p><a class="button" href="${escapeHtml(download)}" download="${filename}">Скачать отчёт JSON</a></p><p>Запросов Kaiten: ${report.probe.requests}. Историй проверено: ${report.probe.history.length} из ${report.probe.plannedHistory}. Карточек для проверки чек-листов: ${report.probe.checklists.length} из ${report.probe.plannedChecklists}.</p>
+      analyticsHtml(res,shell(`<main><h1>Диагностика контрольного прохода</h1><p>Проверка только на чтение. Отчёт содержит агрегаты и результаты ограниченной выборки.</p><p><a class="button" href="${escapeHtml(download)}" download="${filename}">Скачать отчёт JSON</a></p><p>Карточек ${coverage.cards} · Историй ${coverage.history.cards} · Перемещений ${coverage.authors.total}
+       · С автором ${coverage.authors.withAuthor} · С непригодным автором ${coverage.authors.invalidAuthor}.</p>
+       <p>Расписание ${status.enabled?"включено":"выключено"}.</p><p>Запросов Kaiten: ${report.probe.requests}. Историй проверено: ${report.probe.history.length} из ${report.probe.plannedHistory}. Карточек для проверки чек-листов: ${report.probe.checklists.length} из ${report.probe.plannedChecklists}.</p>
        <ul>${report.probe.history.map((row,index)=>`<li>История ${index+1} · HTTP ${row.http??"нет ответа"} · ${row.reason?"причина: "+escapeHtml(row.reason):"событий "+row.events+", непригодных авторов "+row.invalidAuthors}</li>`).join("")}</ul>
        <p>Для сверки источников, очередей и справочников сохраните полный отчёт.</p><a href="/app/analytics#kaiten-sync">Вернуться к синхронизации</a></main>`));
     }
     catch(error){kaitenOperationError(res,error.status??503,error.status===409?"Загрузчик занят. Повторите проверку позже.":"Диагностика временно недоступна. Повторите проверку позже.");}
     finally{incidentRunning=false;}
     return
+  }
+  if(path==="/app/analytics/kaiten-schedule"){
+    const access=historyAccess(await auth.user(req),req.method,sameOrigin(req));
+    if(access!==200||req.method!=="POST"){kaitenOperationError(res,access===200?405:access,"Нет доступа или недопустимый запрос.");return}
+    if(!req.headers["content-type"]?.startsWith("application/x-www-form-urlencoded")){
+      kaitenOperationError(res,415,"Недопустимый формат запроса.");return
+    }
+    const form=new URLSearchParams(await collect(req,1024));
+    const action=form.get("schedule");
+    const state=await reliability.status();
+    if(!state.available||(action==="enable"&&!state.resourceLimit)){
+      kaitenOperationError(res,409,"Настройки расписания пока недоступны.");return
+    }
+    if(!["enable","disable"].includes(action)||(action==="enable"&&form.get("confirmed")!=="yes")){
+      kaitenOperationError(res,400,"Подтвердите включение расписания.");return
+    }
+    await reliability.setSchedule(action==="enable");
+    res.writeHead(303,{Location:"/app/analytics#kaiten-sync","Cache-Control":"no-store"});res.end();return
   }
   if(path==="/app/analytics/kaiten-sync"){
     const access=historyAccess(await auth.user(req),req.method,sameOrigin(req));
