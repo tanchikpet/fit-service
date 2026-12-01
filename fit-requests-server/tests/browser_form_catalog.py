@@ -71,9 +71,12 @@ def main():
             page = browser.new_page(viewport={'width':1440,'height':1000})
             errors=[]
             page.on('pageerror',lambda error:errors.append(str(error)))
-            for filename,section in [('index.html','requests'),('form-admin.html','settings')]:
-                template=app_template(filename,section)
-                page.route('**/ui/'+filename,lambda route,html=template: route.fulfill(body=html,content_type='text/html; charset=utf-8'))
+            templates = {'index.html':app_template(), 'form-admin.html':app_template('form-admin.html','settings')}
+            def render_template(route):
+                filename = route.request.url.rsplit('/', 1)[-1]
+                route.fulfill(body=templates[filename], content_type='text/html; charset=utf-8')
+            for filename in templates:
+                page.route('**/ui/'+filename, render_template)
             page.route('**/api/**',routes)
             page.goto(origin+'/ui/form-admin.html')
             expect(page.locator('#typeEditor h2')).to_have_text('Новая акция')
