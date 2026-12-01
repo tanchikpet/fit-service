@@ -80,7 +80,7 @@ def app_template(filename='index.html', section='requests'):
     template = (ROOT/'public'/'ui'/filename).read_text(encoding='utf-8')
     return (template.replace('<!-- app-header -->', header)
             .replace('<!-- settings-navigation -->', menu)
-            .replace('<!-- app-navigation-style -->', '<link rel="stylesheet" href="/ui/navigation.css">'))
+            .replace('<!-- app-navigation-style -->', '<link rel="stylesheet" href="/ui/navigation.css"><script src="/ui/navigation-menu.js" defer></script>'))
 
 def main():
     global delete_failure, save_error, current_role
