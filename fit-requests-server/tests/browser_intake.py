@@ -70,17 +70,23 @@ def api(route):
     else:
         route.fulfill(status=404,json={'error':'not_found'})
 
+def app_template(filename='index.html', section='requests'):
+    role = 'admin' if section == 'settings' else 'employee'
+    header, menu = json.loads(subprocess.check_output(
+        ['node', '--input-type=module', '-e',
+         "import {appHeader,settingsNav} from './src/navigation.js'; "
+         "console.log(JSON.stringify([appHeader({role:process.argv[1]},process.argv[2],String), settingsNav('types')]))",
+         role, section], cwd=ROOT, text=True))
+    template = (ROOT/'public'/'ui'/filename).read_text(encoding='utf-8')
+    return (template.replace('<!-- app-header -->', header)
+            .replace('<!-- settings-navigation -->', menu)
+            .replace('<!-- app-navigation-style -->', '<link rel="stylesheet" href="/ui/navigation.css">'))
+
 def main():
     global delete_failure, save_error, current_role
     server = http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(http.server.SimpleHTTPRequestHandler,directory=ROOT/'public'))
     threading.Thread(target=server.serve_forever,daemon=True).start()
-    header = subprocess.check_output(
-        ['node','--input-type=module','-e',
-         "import {appHeader} from './src/navigation.js'; console.log(appHeader({role:'employee'},'requests',String))"],
-        cwd=ROOT, text=True)
-    template = (ROOT/'public'/'ui'/'index.html').read_text(encoding='utf-8')
-    template = template.replace('<!-- app-header -->', header).replace(
-        '<!-- app-navigation-style -->', '<link rel="stylesheet" href="/ui/navigation.css">')
+    template = app_template()
     with sync_playwright() as pw:
         browser=pw.chromium.launch(executable_path=os.getenv("FIT_TEST_CHROMIUM"))
         page=browser.new_page(viewport={'width':1280,'height':900})

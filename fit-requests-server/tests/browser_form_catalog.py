@@ -8,7 +8,7 @@ import threading
 
 from playwright.sync_api import expect, sync_playwright
 
-from browser_intake import ROOT, schemas
+from browser_intake import ROOT, app_template, schemas
 
 
 def main():
@@ -71,6 +71,9 @@ def main():
             page = browser.new_page(viewport={'width':1440,'height':1000})
             errors=[]
             page.on('pageerror',lambda error:errors.append(str(error)))
+            for filename,section in [('index.html','requests'),('form-admin.html','settings')]:
+                template=app_template(filename,section)
+                page.route('**/ui/'+filename,lambda route,html=template: route.fulfill(body=html,content_type='text/html; charset=utf-8'))
             page.route('**/api/**',routes)
             page.goto(origin+'/ui/form-admin.html')
             expect(page.locator('#typeEditor h2')).to_have_text('Новая акция')
