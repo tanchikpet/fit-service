@@ -24,11 +24,15 @@
 .fit-freshness a{color:#a93200}
 .fit-anchor-nav{display:flex;flex-wrap:wrap;gap:8px 16px}
 .fit-registry-sidebar.sidebar{top:var(--fit-header-offset);height:auto}
-@media(max-width:920px){.fit-header-inner{gap:10px;padding:0 12px}.fit-primary a{padding:0 8px}.fit-account #userDisplayName{display:none}}
-@media(max-width:680px){
+@media(max-width:920px){.fit-header-inner{gap:10px;padding:0 12px}.fit-primary a{padding:0 8px}}
+@media(max-width:780px){
  :root{--fit-header-offset:94px}
- .fit-header-inner{grid-template-columns:1fr auto;gap:0;min-height:0;padding:7px 10px 0}
- .fit-brand{width:129px}.fit-account{grid-column:2;grid-row:1}.fit-primary{grid-column:1 / -1;grid-row:2;justify-content:space-between;gap:0}
+ .fit-header-inner{grid-template-columns:auto minmax(0,1fr);gap:0;min-height:0;padding:7px 10px 0}
+ .fit-brand{width:clamp(100px,30vw,129px)}
+ .fit-account{grid-column:2;grid-row:1;justify-content:flex-end;gap:6px;padding-left:8px}
+ .fit-account #userAvatar{display:none}
+ .fit-account #userDisplayName{font-size:12px;white-space:normal;overflow-wrap:anywhere}
+ .fit-account form{flex:none}.fit-primary{grid-column:1 / -1;grid-row:2;justify-content:space-between;gap:0}
  .fit-primary a{white-space:normal;justify-content:center;text-align:center;padding:8px 4px;min-height:42px;font-size:12px;flex:1}
  .fit-layout{display:block;padding:12px}.fit-section-menu{position:static;margin-bottom:15px}
  .fit-section-menu nav{grid-template-columns:repeat(auto-fit,minmax(105px,1fr))}

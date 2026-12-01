@@ -105,7 +105,15 @@ def main():
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
             page.set_viewport_size({'width':1440,'height':1000})
             page.goto(origin+'/ui/index.html')
-            expect(page.locator('#userDisplayName')).to_have_text('Тестовый заказчик')
+            profile = page.locator('#userDisplayName')
+            logout = page.get_by_role('button', name='Выйти')
+            for width in (1440, 390, 320):
+                page.set_viewport_size({'width':width,'height':844})
+                expect(profile).to_have_text('Тестовый заказчик')
+                expect(profile).to_be_visible()
+                expect(logout).to_be_visible()
+                assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+            page.set_viewport_size({'width':1440,'height':1000})
             page.locator('[data-action="new"]').click()
             page.locator('#requestTitle').fill('Весенняя акция')
             page.locator('#requestPromoCode').fill('0007')
@@ -124,6 +132,11 @@ def main():
             expect(page.locator('#toast')).to_have_text('Черновик сохранён')
             assert len(writes)==2 and writes[-1]['formAnswers']['field-channel']=='site'
             assert writes[-1]['formVersionId']=='100'
+            page.set_viewport_size({'width':320,'height':844})
+            page.route('**/auth/logout',lambda route: route.fulfill(body='Выход выполнен',content_type='text/plain; charset=utf-8'))
+            with page.expect_request(lambda req:req.url.endswith('/auth/logout') and req.method=='POST'):
+                logout.click()
+            expect(page.get_by_text('Выход выполнен')).to_be_visible()
             assert not errors,errors
             browser.close()
     finally:
