@@ -21,7 +21,7 @@ export function enrichmentAdminPanel(state,escape){
  ${pilotMeasurement?`<p>Проба: ${pilotMeasurement.cards} карточек, ${pilotMeasurement.requests} запросов Kaiten, рост таблиц на
  ${Math.ceil(pilotMeasurement.bytes/1024)} КиБ. Оценка по пробе для карточек — около ${pilotMeasurement.expectedRequests} запросов.
  Авторы, дополнительные страницы и повторы могут увеличить итог.</p>`:""}
- <p><a href="/app/analytics#kaiten-enrichment">Обновить статус</a></p>
+ <p><a href="/app/settings/integrations#kaiten-enrichment">Обновить статус</a></p>
  ${steps.map((kind,index)=>{
   const stage=stages[kind];
   const eligible=!running&&(kind===next||stage?.state==="done");

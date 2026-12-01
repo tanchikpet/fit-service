@@ -52,7 +52,7 @@ export function diagnosticsPanel(status,escape) {
  <form action="/app/analytics/diagnostics" method="post">
   <button class="button" type="submit"${running?" disabled":""}>Запустить диагностику</button>
  </form>
- ${running?'<p>Выполняется. Можно закрыть вкладку.</p><p><a href="/app/analytics#kaiten-diagnostics">Обновить статус</a></p>':""}
+ ${running?'<p>Выполняется. Можно закрыть вкладку.</p><p><a href="/app/settings/diagnostics#kaiten-diagnostics">Обновить статус</a></p>':""}
  ${error?'<p>Последняя попытка не завершена. Повторите проверку позже.</p>':""}
  ${report?`<p>${report.coverage.skipped||report.coverage.failed?"Проверка завершена частично":"Готово"} · ${escape(displayDate(report.generatedAt))}</p><p><a class="button" href="/api/analytics/diagnostics.xlsx">Скачать диагностику Excel</a></p>
  ${sections(report).map(([title,headers,rows])=>`<details${title==="Сводка"?" open":""}><summary>${escape(title)}</summary>
