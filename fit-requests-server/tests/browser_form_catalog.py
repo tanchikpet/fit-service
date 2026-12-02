@@ -8,7 +8,7 @@ import threading
 
 from playwright.sync_api import expect, sync_playwright
 
-from browser_intake import ROOT, schemas
+from browser_intake import ROOT, app_template, schemas
 
 
 def main():
@@ -71,6 +71,12 @@ def main():
             page = browser.new_page(viewport={'width':1440,'height':1000})
             errors=[]
             page.on('pageerror',lambda error:errors.append(str(error)))
+            templates = {'index.html':app_template(), 'form-admin.html':app_template('form-admin.html','settings')}
+            def render_template(route):
+                filename = route.request.url.rsplit('/', 1)[-1]
+                route.fulfill(body=templates[filename], content_type='text/html; charset=utf-8')
+            for filename in templates:
+                page.route('**/ui/'+filename, render_template)
             page.route('**/api/**',routes)
             page.goto(origin+'/ui/form-admin.html')
             expect(page.locator('#typeEditor h2')).to_have_text('Новая акция')
@@ -99,7 +105,29 @@ def main():
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
             page.set_viewport_size({'width':1440,'height':1000})
             page.goto(origin+'/ui/index.html')
-            expect(page.locator('#userDisplayName')).to_have_text('Тестовый заказчик')
+            profile = page.locator('#userDisplayName')
+            logout = page.get_by_role('button', name='Выйти')
+            for width in (1440, 390, 320):
+                page.set_viewport_size({'width':width,'height':844})
+                expect(profile).to_have_text('Тестовый заказчик')
+                expect(profile).to_be_visible()
+                expect(logout).to_be_visible()
+                assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+            menu_button = page.get_by_role('button', name='Главное меню')
+            menu = page.get_by_role('navigation', name='Главное меню')
+            expect(menu).to_be_hidden()
+            menu_button.click()
+            expect(menu_button).to_have_attribute('aria-expanded','true')
+            expect(menu.get_by_role('link', name='Заявки')).to_have_attribute('aria-current','page')
+            page.keyboard.press('Escape')
+            expect(menu_button).to_be_focused()
+            expect(menu).to_be_hidden()
+            menu_button.click()
+            page.mouse.click(2, 400)
+            expect(menu).to_be_hidden()
+            page.set_viewport_size({'width':1440,'height':1000})
+            expect(menu).to_be_visible()
+            expect(menu_button).to_be_hidden()
             page.locator('[data-action="new"]').click()
             page.locator('#requestTitle').fill('Весенняя акция')
             page.locator('#requestPromoCode').fill('0007')
@@ -118,6 +146,11 @@ def main():
             expect(page.locator('#toast')).to_have_text('Черновик сохранён')
             assert len(writes)==2 and writes[-1]['formAnswers']['field-channel']=='site'
             assert writes[-1]['formVersionId']=='100'
+            page.set_viewport_size({'width':320,'height':844})
+            page.route('**/auth/logout',lambda route: route.fulfill(body='Выход выполнен',content_type='text/plain; charset=utf-8'))
+            with page.expect_request(lambda req:req.url.endswith('/auth/logout') and req.method=='POST'):
+                logout.click()
+            expect(page.get_by_text('Выход выполнен')).to_be_visible()
             assert not errors,errors
             browser.close()
     finally:

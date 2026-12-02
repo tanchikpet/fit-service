@@ -1,5 +1,6 @@
 import ExcelJS from "exceljs";
-import {TIME_ZONE} from "./analytics.js";
+import {analyticsNav} from "./navigation.js";
+import {TIME_ZONE,localMonth} from "./analytics.js";
 
 const noData = "Нет данных";
 const format = new Intl.DateTimeFormat("ru-RU",{
@@ -48,23 +49,34 @@ function tables(report) {
 
 const parentLabels = {all:"Все",yes:"С родителем",no:"Без родителя"};
 
-export function analyticsPage(report, escape, historyPanel = "") {
+export function analyticsPage(report, escape, {page="dynamics",additional=""}={}) {
  const {filters} = report;
  const option = (id,label,selected) =>
   `<option value="${escape(id)}"${id === selected ? " selected" : ""}>${escape(label)}</option>`;
+ const currentYear=Number(localMonth(new Date()).slice(0,4));
+ const monthNames=["Январь","Февраль","Март","Апрель","Май","Июнь","Июль","Август","Сентябрь","Октябрь","Ноябрь","Декабрь"];
+ const years=new Set(Array.from({length:12},(_,index)=>currentYear-10+index));
+ for(const selected of [filters.from,filters.to]) years.add(Number(selected.slice(0,4)));
+ const monthOptions=selected=>Array.from(years).sort((a,b)=>b-a).map(year=>
+  `<optgroup label="${year}">${monthNames.map((name,index)=>
+   option(`${String(year).padStart(4,"0")}-${String(index+1).padStart(2,"0")}`,name+" "+year,selected)).join("")}</optgroup>`).join("");
  const query = new URLSearchParams(filters);
- const sections = tables(report).slice(0,4).map(table => `<section class="card"><h2>${escape(table.name)}</h2>
+ const sections = tables(report).slice(...(page==="sources"?[2,4]:[0,2])).map(table => `<section class="card"><h2>${escape(table.name)}</h2>
    ${table.rows.length ? `<div class="tablewrap"><table><thead><tr>${table.columns.map(column =>
     "<th scope=\"col\">" + escape(column) + "</th>").join("")}</tr></thead><tbody>${table.rows.map(row =>
     "<tr>" + row.map(cell => "<td>" + escape(cell) + "</td>").join("") + "</tr>").join("")}</tbody></table></div>` : "<p>Нет строк в выбранном срезе.</p>"}
    </section>`).join("");
- return `<header><a class="logo" href="/app"><img src="/ui/brand-dark.svg?v=brand-3" alt="FIT Requests"></a>
-  <a href="/app">К заявкам</a></header>
-  <main><h1>Аналитика Kaiten</h1>${historyPanel}
-  <p>Сохранённая выборка FIT Requests. Последняя успешная синхронизация карточек — ${escape(at(report.currentAsOf))}.</p>
+ const links=analyticsNav(page,query.toString(),escape);
+ const method=`<details class="card" id="report-method"><summary>Как рассчитан отчёт</summary><ul>${report.methodology.map(item =>
+  "<li>" + escape(item) + "</li>").join("")}</ul><p>Версия справочника этапов — ${escape(report.dictionaryVersion)}.</p></details>`;
+ return `<div class="fit-layout">${links}<main><h1>${page==="sources"?"Источники данных":"Динамика задач"}</h1>
+  <div class="fit-freshness"><strong>Данные Kaiten</strong><span>Последняя успешная синхронизация карточек — ${escape(at(report.currentAsOf))}</span>
+  ${report.syncFailed?"<span>Последняя попытка завершилась ошибкой</span>":""}
+  <a href="/app/analytics/sources?${escape(query.toString())}#coverage">Подробности</a></div>
+  ${page==="sources"?`<div id="coverage">${sections}</div>${additional}${method}`: `
   <section class="card"><form class="report-filters" action="/app/analytics" method="get">
-   <label>Начало периода <input type="month" name="from" value="${escape(filters.from)}" required></label>
-   <label>Конец периода <input type="month" name="to" value="${escape(filters.to)}" required></label>
+   <label>Начало периода <select name="from" required>${monthOptions(filters.from)}</select></label>
+   <label>Конец периода <select name="to" required>${monthOptions(filters.to)}</select></label>
    <label>Доска <select name="board">${option("","Все доски",filters.board)}${report.boards.map(board =>
     option(board.id,board.label + " · " + board.id,filters.board)).join("")}</select></label>
    <label>Наличие родителя сейчас <select name="parent">${Object.entries(parentLabels).map(([id,label]) =>
@@ -75,9 +87,7 @@ export function analyticsPage(report, escape, historyPanel = "") {
   <p>Фильтр доски использует текущий снимок для созданий и состава, исторический ID для поступлений. Фильтр родителя всегда использует текущий снимок.</p>
   ${filters.board ? "" : "<p>Выберите доску, чтобы увидеть первые поступления на неё.</p>"}
   </section>
-  ${sections}
-  <details class="card"><summary>Как рассчитан отчёт</summary><ul>${report.methodology.map(item =>
-   "<li>" + escape(item) + "</li>").join("")}</ul><p>Версия справочника этапов — ${escape(report.dictionaryVersion)}.</p></details></main>`;
+  ${sections}`}</main></div>`;
 }
 
 export async function analyticsWorkbook(report) {

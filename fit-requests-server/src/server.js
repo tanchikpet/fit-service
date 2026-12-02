@@ -1,3 +1,4 @@
+import {appHeader,settingsNav} from "./navigation.js";
 import {migrateFormCatalog,publicCatalog,adminCatalog,manageCatalog} from "./form-catalog.js";
 import http from "node:http";
 import {readFile} from "node:fs/promises";
@@ -52,18 +53,29 @@ function send(res,status,value){res.writeHead(status,{"Content-Type":"applicatio
 function authorized(req){return safeEqual(req.headers.authorization,"Bearer "+config.adminToken)}
 function sameOrigin(req){return Boolean(process.env.PUBLIC_ORIGIN)&&req.headers.origin===process.env.PUBLIC_ORIGIN}
 const escapeHtml=x=>String(x??"").replace(/[&<>"\x27]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","\x27":"&#39;"}[c]));
-function html(res,status,body){res.writeHead(status,{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none';img-src 'self';style-src 'unsafe-inline';form-action 'self';base-uri 'none';frame-ancestors 'none'","X-Frame-Options":"DENY","X-Content-Type-Options":"nosniff"});res.end(body)}
+function html(res,status,body){res.writeHead(status,{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none';img-src 'self';style-src 'self' 'unsafe-inline';script-src 'self';form-action 'self';base-uri 'none';frame-ancestors 'none'","X-Frame-Options":"DENY","X-Content-Type-Options":"nosniff"});res.end(body)}
 function analyticsHtml(res,body){
  res.writeHead(200,{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store",
-  "Content-Security-Policy":"default-src 'none';img-src 'self';style-src 'unsafe-inline';script-src 'self';connect-src 'self';form-action 'self';base-uri 'none';frame-ancestors 'none'",
+  "Content-Security-Policy":"default-src 'none';img-src 'self';style-src 'self' 'unsafe-inline';script-src 'self';connect-src 'self';form-action 'self';base-uri 'none';frame-ancestors 'none'",
   "X-Frame-Options":"DENY","X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin"});
  res.end(body);
 }
-function kaitenOperationError(res,status,message){
- html(res,status,shell(`<main><h1>Синхронизация Kaiten</h1><p>${escapeHtml(message)}</p><p><a href="/app/analytics#kaiten-sync">Вернуться к синхронизации</a></p></main>`));
+function kaitenOperationError(res,status,message,user,tab="integrations"){
+ const content=`<main><h1>Синхронизация Kaiten</h1><p>${escapeHtml(message)}</p><p><a href="/app/settings/${tab}">Вернуться в настройки</a></p></main>`;
+ html(res,status,user?.role==="admin"?settingsPage(user,tab,content):shell(content));
 }
 const shell=(content,script="")=>`<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FIT Requests</title><link rel="icon" type="image/svg+xml" href="/ui/favicon.svg?v=brand-3"><style>*{box-sizing:border-box}body{margin:0;background:#f7f8fa;color:#27303a;font:14px system-ui,Arial,sans-serif}header{background:#15191f;color:#fff;padding:18px 5%;display:flex;justify-content:space-between;gap:14px;align-items:center}.logo{display:inline-flex;flex-direction:column;align-items:flex-start;gap:8px}.brand-caption{font-size:12px;line-height:1.5;color:#B6BDC7}.login-caption{margin:0 auto 24px;color:#606874;font-size:15px}.logo img{display:block;width:210px;max-width:100%;height:auto}.login-logo{display:block;width:min(100%,370px);height:auto;margin:0 auto 8px}main{max-width:1160px;margin:32px auto;padding:0 16px}.card{background:#fff;border:1px solid #e4e7ec;border-radius:14px;padding:24px;margin:18px 0}.muted{color:#747e89}a,.button{color:#fe5000}.button{display:inline-block;background:#fe5000;color:#fff;text-decoration:none;border:0;border-radius:9px;padding:11px 17px;font-weight:700;cursor:pointer}.toolbar{display:flex;gap:12px;align-items:center}.tablewrap{overflow:auto}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:13px;border-bottom:1px solid #eef0f3;max-width:470px}th{color:#7b8390;font-size:11px}input{padding:10px;border:1px solid #d9dfe6;border-radius:8px}.report-filters{display:flex;align-items:end;gap:12px;flex-wrap:wrap}.report-filters label{display:grid;gap:6px}.report-filters select{padding:10px;border:1px solid #d9dfe6;border-radius:8px;max-width:100%}@media(max-width:600px){header{padding:12px}main{margin:18px auto}.card{padding:15px}td,th{padding:8px}}</style></head><body>${content}${script}</body></html>`;
-async function dashboard(user){const cards=await pool.query("SELECT id,title,state,updated_at FROM kaiten_cards WHERE space_id=$1 ORDER BY updated_at DESC NULLS LAST,id DESC LIMIT 100",[config.spaceId]);const count=await pool.query("SELECT count(*)::int AS n FROM kaiten_cards WHERE space_id=$1",[config.spaceId]);const syncState=await pool.query("SELECT last_success_at,last_error FROM kaiten_sync_state WHERE space_id=$1",[config.spaceId]);const t=syncState.rows[0];const admin=user.role==="admin"?`<section class="card"><h2>Доступ сотрудников</h2><p class="muted">Приглашение доступно только администратору. Проверяй Telegram ID сотрудника до выдачи доступа.</p><form method="post" action="/auth/invite"><input required pattern="[0-9]{4,20}" name="telegram_id" placeholder="Telegram ID сотрудника" inputmode="numeric"><button type="submit" class="button">Пригласить</button></form></section>`:"";const rows=cards.rows.map(c=>`<tr><td>${escapeHtml(c.id)}</td><td>${escapeHtml(c.title)}</td><td>${escapeHtml(c.state??"—")}</td><td>${escapeHtml(c.updated_at?new Date(c.updated_at).toLocaleString("ru-RU"):"—")}</td></tr>`).join("");return shell(`<header><div class="logo"><img src="/ui/brand-dark.svg?v=brand-3" alt="FIT Requests"><span class="brand-caption">Заявки на web-разработку</span></div><div class="toolbar">${escapeHtml(user.display_name||user.telegram_id)} · ${user.role==="admin"?"Администратор":"Сотрудник"} <form action="/auth/logout" method="post"><button class="button" type="submit">Выйти</button></form></div></header><main><h1>Задачи Kaiten</h1><p><a class="button" href="/exports/development.csv">Скачать CSV: Разработка · В работе / Тестирование / Демо</a></p><p class="muted">Защищенный просмотр синхронизированных задач. Старый прототип заявок пока работает отдельно.</p><section class="card"><b>Всего карточек: ${count.rows[0].n}</b><p>Последняя синхронизация: ${escapeHtml(t?.last_success_at?new Date(t.last_success_at).toLocaleString("ru-RU"):"нет данных")}</p>${t?.last_error?`<p class="muted">Последняя ошибка: ${escapeHtml(t.last_error)}</p>`:""}</section><section class="card"><h2>Последние 100 обновленных карточек</h2><div class="tablewrap"><table><thead><tr><th>ID</th><th>Название</th><th>Статус</th><th>Обновлено</th></tr></thead><tbody>${rows}</tbody></table></div></section>${admin}</main>`)}
+const navigationStyle='<link rel="stylesheet" href="/ui/navigation.css"><script src="/ui/navigation-menu.js" defer></script>';
+function appShell(user,active,content,script=""){
+ return shell(appHeader(user,active,escapeHtml)+content,script).replace("</head>",navigationStyle+"</head>");
+}
+function settingsPage(user,active,main,script=""){
+ return appShell(user,"settings",`<div class="fit-layout">${settingsNav(active)}${main}</div>`,script);
+}
+function redirect(res,location){
+ res.writeHead(303,{Location:location,"Cache-Control":"no-store"});res.end();
+}
+async function dashboard(user){const cards=await pool.query("SELECT id,title,state,updated_at FROM kaiten_cards WHERE space_id=$1 ORDER BY updated_at DESC NULLS LAST,id DESC LIMIT 100",[config.spaceId]);const count=await pool.query("SELECT count(*)::int AS n FROM kaiten_cards WHERE space_id=$1",[config.spaceId]);const syncState=await pool.query("SELECT last_success_at,last_error FROM kaiten_sync_state WHERE space_id=$1",[config.spaceId]);const t=syncState.rows[0];const admin=user.role==="admin"?`<section class="card"><h2>Доступ сотрудников</h2><p class="muted">Приглашение доступно только администратору. Проверяй Telegram ID сотрудника до выдачи доступа.</p><form method="post" action="/auth/invite"><input required pattern="[0-9]{4,20}" name="telegram_id" placeholder="Telegram ID сотрудника" inputmode="numeric"><button type="submit" class="button">Пригласить</button></form></section>`:"";const rows=cards.rows.map(c=>`<tr><td>${escapeHtml(c.id)}</td><td>${escapeHtml(c.title)}</td><td>${escapeHtml(c.state??"—")}</td><td>${escapeHtml(c.updated_at?new Date(c.updated_at).toLocaleString("ru-RU"):"—")}</td></tr>`).join("");return settingsPage(user,"integrations",`<main><h1>Задачи Kaiten</h1><p><a class="button" href="/exports/development.csv">Скачать CSV: Разработка · В работе / Тестирование / Демо</a></p><section class="card"><b>Всего карточек: ${count.rows[0].n}</b><p>Последняя синхронизация: ${escapeHtml(t?.last_success_at?new Date(t.last_success_at).toLocaleString("ru-RU"):"нет данных")}</p>${t?.last_error?`<p class="muted">Последняя ошибка: ${escapeHtml(t.last_error)}</p>`:""}</section><section class="card"><h2>Последние 100 обновленных карточек</h2><div class="tablewrap"><table><thead><tr><th>ID</th><th>Название</th><th>Статус</th><th>Обновлено</th></tr></thead><tbody>${rows}</tbody></table></div></section>${admin}</main>`)}
 function csvCell(value){let s=String(value??"");if(/^[\\s]*[=+@-]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'}
 async function developmentCsv(res){
  const board=await boardDetails(config,"1620763");
@@ -94,27 +106,29 @@ const server=http.createServer(async(req,res)=>{
   if(path==="/auth/logout"&&req.method==="POST"){if(!sameOrigin(req)){send(res,403,{error:"forbidden"});return}await auth.logout(req,res);return}
   if(path==="/auth/invite"&&req.method==="POST"){if(!sameOrigin(req)){send(res,403,{error:"forbidden"});return}const body=await collect(req,2048);await auth.invite(req,res,new URLSearchParams(body).get("telegram_id"));return}
   if(path==="/"&&req.method==="GET"){const me=await auth.user(req);if(me){res.writeHead(303,{Location:"/app","Cache-Control":"no-store"});res.end();return}html(res,200,shell(`<main><section class="card" style="max-width:520px;margin:10vh auto;text-align:center"><img class="login-logo" src="/ui/brand-light.svg?v=brand-3" alt="FIT Requests"><p class="login-caption">Заявки на web-разработку</p><p class="muted">Закрытый доступ для приглашенных пользователей</p><a class="button" href="/auth/bot/start">Войти через Telegram-бота</a></section></main>`));return}
-  if(["/app","/app/registry","/app/form-types"].includes(path)&&req.method==="GET"){
+  if(["/app","/app/registry","/app/form-types","/app/settings","/app/settings/request-types"].includes(path)&&req.method==="GET"){
     const me=await auth.user(req);if(!me){res.writeHead(303,{Location:"/","Cache-Control":"no-store"});res.end();return}
-    if(path==="/app/form-types"&&me.role!=="admin"){send(res,403,{error:"Нет доступа"});return}
-    const pageFile={"/app":"index.html","/app/registry":"registry.html","/app/form-types":"form-admin.html"}[path];
+    const formPage=path==="/app/form-types"||path.startsWith("/app/settings");
+    if(formPage&&me.role!=="admin"){send(res,403,{error:"Нет доступа"});return}
+    if(path==="/app/settings"){redirect(res,"/app/settings/request-types");return}
+    const pageFile=formPage?"form-admin.html":path==="/app"?"index.html":"registry.html";
     const template=await readFile(new URL("../public/ui/"+pageFile,import.meta.url),"utf8");
-    const kaitenNav=me.role==="admin"?
-      '<a class="nav-link" href="/app/kaiten" aria-label="Задачи Kaiten" title="Задачи Kaiten"><span class="nav-icon" aria-hidden="true">☑</span><span class="nav-label">Задачи Kaiten</span></a><a class="nav-link" href="/app/form-types" aria-label="Типы заявок" title="Типы заявок"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label">Типы заявок</span></a>':"";
-    const content=template.replace("<!-- admin-kaiten-nav -->",kaitenNav);
+    const content=template.replace("<!-- app-header -->",appHeader(me,formPage?"settings":path==="/app"?"requests":"registry",escapeHtml))
+     .replace("<!-- app-navigation-style -->",navigationStyle).replace("<!-- settings-navigation -->",settingsNav("types"));
     // Native POST forms need the same-origin Origin header for the CSRF check.
     res.writeHead(200,{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'","X-Frame-Options":"DENY","X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin"});res.end(content);return
   }
   if(path==="/app/analytics/kaiten-incident"){
-    const access=historyAccess(await auth.user(req),req.method,sameOrigin(req));
-    if(access!==200||req.method!=="POST"){kaitenOperationError(res,access===200?405:access,"Нет доступа или недопустимый запрос.");return}
+    const me=await auth.user(req);
+    const access=historyAccess(me,req.method,sameOrigin(req));
+    if(access!==200||req.method!=="POST"){kaitenOperationError(res,access===200?405:access,"Нет доступа или недопустимый запрос.",me,"diagnostics");return}
     if(incidentRunning||reliability.busy()||enrichment.busy()||historyAdmin.busy()||diagnostics.status().running){
-      kaitenOperationError(res,409,"Уже выполняется операция Kaiten. Дождитесь её завершения.");return
+      kaitenOperationError(res,409,"Уже выполняется операция Kaiten. Дождитесь её завершения.",me,"diagnostics");return
     }
     incidentRunning=true;
     try {
       const status=await reliability.status();
-      if(!status.available){kaitenOperationError(res,409,"Диагностика доступна после применения миграции 003.");return}
+      if(!status.available){kaitenOperationError(res,409,"Диагностика доступна после применения миграции 003.",me,"diagnostics");return}
       const report={generatedAt:new Date().toISOString(),...await inspectKaitenIncident({pool,config}),queues:await reliability.queueCounts()};
       const coverage=await readKaitenCoverage(pool,config.spaceId,status.reference);
       report.sourceIssues=coverage.source_issues;
@@ -127,56 +141,59 @@ const server=http.createServer(async(req,res)=>{
       const content=JSON.stringify(report,null,2);
       const download="data:application/json;charset=utf-8,"+encodeURIComponent(content);
       const filename="kaiten-diagnostics-"+report.generatedAt.replace(/[:.]/g,"-")+".json";
-      analyticsHtml(res,shell(`<main><h1>Диагностика контрольного прохода</h1><p>Проверка только на чтение. Отчёт содержит агрегаты и результаты ограниченной выборки.</p><p><a class="button" href="${escapeHtml(download)}" download="${filename}">Скачать отчёт JSON</a></p><p>Карточек ${coverage.cards} · Историй ${coverage.history.cards} · Перемещений ${coverage.authors.total}
+      analyticsHtml(res,settingsPage(me,"diagnostics",`<main><h1>Диагностика контрольного прохода</h1><p>Проверка только на чтение. Отчёт содержит агрегаты и результаты ограниченной выборки.</p><p><a class="button" href="${escapeHtml(download)}" download="${filename}">Скачать отчёт JSON</a></p><p>Карточек ${coverage.cards} · Историй ${coverage.history.cards} · Перемещений ${coverage.authors.total}
        · С автором ${coverage.authors.withAuthor} · С непригодным автором ${coverage.authors.invalidAuthor}.</p>
        <p>Расписание ${status.enabled?"включено":"выключено"}.</p><p>Запросов Kaiten: ${report.probe.requests}. Историй проверено: ${report.probe.history.length} из ${report.probe.plannedHistory}. Карточек для проверки чек-листов: ${report.probe.checklists.length} из ${report.probe.plannedChecklists}.</p>
        <ul>${report.probe.history.map((row,index)=>`<li>История ${index+1} · HTTP ${row.http??"нет ответа"} · ${row.reason?"причина: "+escapeHtml(row.reason):"событий "+row.events+", непригодных авторов "+row.invalidAuthors}</li>`).join("")}</ul>
-       <p>Для сверки источников, очередей и справочников сохраните полный отчёт.</p><a href="/app/analytics#kaiten-sync">Вернуться к синхронизации</a></main>`));
+       <p>Для сверки источников, очередей и справочников сохраните полный отчёт.</p><a href="/app/settings/diagnostics#kaiten-run-log">Вернуться к диагностике</a></main>`));
     }
-    catch(error){kaitenOperationError(res,error.status??503,error.status===409?"Загрузчик занят. Повторите проверку позже.":"Диагностика временно недоступна. Повторите проверку позже.");}
+    catch(error){kaitenOperationError(res,error.status??503,error.status===409?"Загрузчик занят. Повторите проверку позже.":"Диагностика временно недоступна. Повторите проверку позже.",me,"diagnostics");}
     finally{incidentRunning=false;}
     return
   }
   if(path==="/app/analytics/kaiten-schedule"){
-    const access=historyAccess(await auth.user(req),req.method,sameOrigin(req));
-    if(access!==200||req.method!=="POST"){kaitenOperationError(res,access===200?405:access,"Нет доступа или недопустимый запрос.");return}
+    const me=await auth.user(req);
+    const access=historyAccess(me,req.method,sameOrigin(req));
+    if(access!==200||req.method!=="POST"){kaitenOperationError(res,access===200?405:access,"Нет доступа или недопустимый запрос.",me);return}
     if(!req.headers["content-type"]?.startsWith("application/x-www-form-urlencoded")){
-      kaitenOperationError(res,415,"Недопустимый формат запроса.");return
+      kaitenOperationError(res,415,"Недопустимый формат запроса.",me);return
     }
     const form=new URLSearchParams(await collect(req,1024));
     const action=form.get("schedule");
     const state=await reliability.status();
     if(!state.available||(action==="enable"&&!state.resourceLimit)){
-      kaitenOperationError(res,409,"Настройки расписания пока недоступны.");return
+      kaitenOperationError(res,409,"Настройки расписания пока недоступны.",me);return
     }
     if(!["enable","disable"].includes(action)||(action==="enable"&&form.get("confirmed")!=="yes")){
-      kaitenOperationError(res,400,"Подтвердите включение расписания.");return
+      kaitenOperationError(res,400,"Подтвердите включение расписания.",me);return
     }
     await reliability.setSchedule(action==="enable");
-    res.writeHead(303,{Location:"/app/analytics#kaiten-sync","Cache-Control":"no-store"});res.end();return
+    res.writeHead(303,{Location:"/app/settings/integrations#kaiten-sync","Cache-Control":"no-store"});res.end();return
   }
   if(path==="/app/analytics/kaiten-sync"){
-    const access=historyAccess(await auth.user(req),req.method,sameOrigin(req));
-    if(access!==200){kaitenOperationError(res,access,"Нет доступа или недопустимый запрос.");return}
-    if(req.method!=="POST"){kaitenOperationError(res,405,"Этот способ запуска не поддерживается.");return}
+    const me=await auth.user(req);
+    const access=historyAccess(me,req.method,sameOrigin(req));
+    if(access!==200){kaitenOperationError(res,access,"Нет доступа или недопустимый запрос.",me);return}
+    if(req.method!=="POST"){kaitenOperationError(res,405,"Этот способ запуска не поддерживается.",me);return}
     const state=await reliability.status();
     if(!state.available||!state.resourceLimit||reliabilityMigration.busy()){
-      kaitenOperationError(res,409,"Синхронизация занята или не готова к запуску.");return
+      kaitenOperationError(res,409,"Синхронизация занята или не готова к запуску.",me);return
     }
     if(!req.headers["content-type"]?.startsWith("application/x-www-form-urlencoded")){
-      kaitenOperationError(res,415,"Недопустимый формат запроса.");return
+      kaitenOperationError(res,415,"Недопустимый формат запроса.",me);return
     }
     const kind=new URLSearchParams(await collect(req,1024)).get("kind");
-    if(!["manual","checklists","authors","pause","resume"].includes(kind)){kaitenOperationError(res,400,"Неизвестная операция.");return}
-    if(kind!=="pause"&&(reliability.busy()||state.runs.some(run=>!run.finished_at&&run.kind!==kind&&kind!=="resume"))){kaitenOperationError(res,409,"Сначала завершите текущую операцию.");return}
+    if(!["manual","checklists","authors","pause","resume"].includes(kind)){kaitenOperationError(res,400,"Неизвестная операция.",me);return}
+    if(kind!=="pause"&&(reliability.busy()||state.runs.some(run=>!run.finished_at&&run.kind!==kind&&kind!=="resume"))){kaitenOperationError(res,409,"Сначала завершите текущую операцию.",me);return}
     if(kind==="pause") await reliability.pause();
     else reliability.start(kind).catch(()=>{});
-    res.writeHead(303,{Location:"/app/analytics#kaiten-sync","Cache-Control":"no-store"});res.end();return
+    res.writeHead(303,{Location:"/app/settings/integrations#kaiten-sync","Cache-Control":"no-store"});res.end();return
   }
   if(path==="/app/analytics/enrichment-migration"||path==="/app/analytics/kaiten-reliability-migration"){
     const isReliability=path.endsWith("reliability-migration");
     const migration=isReliability?reliabilityMigration:enrichmentMigration;
-    const access=historyAccess(await auth.user(req),req.method,sameOrigin(req));
+    const me=await auth.user(req);
+    const access=historyAccess(me,req.method,sameOrigin(req));
     if(access!==200){send(res,access,{error:"Нет доступа или недопустимый запрос"});return}
     if(req.method!=="POST"){send(res,405,{error:"method_not_allowed"});return}
     if(!req.headers["content-type"]?.startsWith("application/x-www-form-urlencoded")){
@@ -188,15 +205,16 @@ const server=http.createServer(async(req,res)=>{
     try {
       const result=action==="prepare"?await migration.prepare(req.headers.cookie):
        await migration.apply(req.headers.cookie,form.get("token"),form.get("confirmed")==="yes",Number(form.get("free")));
-      analyticsHtml(res,shell(migrationResult(result,escapeHtml,isReliability)));
+      analyticsHtml(res,settingsPage(me,"integrations",migrationResult(result,escapeHtml,isReliability)));
     } catch(error) {
       if(!error.status)throw error;
-      html(res,error.status,shell(`<main><h1>Миграция ${isReliability?"003":"002"}</h1><p>${escapeHtml(error.message)}</p><a href="/app/analytics">Вернуться к аналитике</a></main>`));
+      html(res,error.status,settingsPage(me,"integrations",`<main><h1>Миграция ${isReliability?"003":"002"}</h1><p>${escapeHtml(error.message)}</p><a href="/app/settings/integrations">Вернуться к интеграциям</a></main>`));
     }
     return;
   }
   if(path==="/app/analytics/enrichment" || path==="/app/analytics/targeted-activity"){
-    const access=historyAccess(await auth.user(req),req.method,sameOrigin(req));
+    const me=await auth.user(req);
+    const access=historyAccess(me,req.method,sameOrigin(req));
     if(access!==200){send(res,access,{error:"Нет доступа или недопустимый запрос"});return}
     if(req.method!=="POST"){send(res,405,{error:"method_not_allowed"});return}
     if(!req.headers["content-type"]?.startsWith("application/x-www-form-urlencoded")){
@@ -208,12 +226,13 @@ const server=http.createServer(async(req,res)=>{
        path.endsWith("targeted-activity")?"start":form.get("action"),Number(form.get("free")),form.get("reviewed")==="yes");
     } catch(error) {
       if(!error.status)throw error;
-      html(res,error.status,shell(`<main><p>${escapeHtml(error.message)}</p><a href="/app/analytics#kaiten-enrichment">Вернуться к загрузке</a></main>`));return
+      html(res,error.status,settingsPage(me,"integrations",`<main><p>${escapeHtml(error.message)}</p><a href="/app/settings/integrations#kaiten-enrichment">Вернуться к загрузке</a></main>`));return
     }
-    res.writeHead(303,{Location:"/app/analytics#kaiten-enrichment","Cache-Control":"no-store"});res.end();return
+    res.writeHead(303,{Location:"/app/settings/integrations#kaiten-enrichment","Cache-Control":"no-store"});res.end();return
   }
   if(path==="/app/analytics/diagnostics" || path==="/api/analytics/diagnostics.xlsx"){
-    const access=historyAccess(await auth.user(req),req.method,sameOrigin(req));
+    const me=await auth.user(req);
+    const access=historyAccess(me,req.method,sameOrigin(req));
     if(access!==200){send(res,access,{error:"Нет доступа или недопустимый запрос"});return}
     if(path==="/app/analytics/diagnostics" && req.method==="POST"){
       if(!req.headers["content-type"]?.startsWith("application/x-www-form-urlencoded")){
@@ -221,9 +240,9 @@ const server=http.createServer(async(req,res)=>{
       }
       await collect(req,1024);
       if(enrichment.busy()||enrichmentMigration.busy()||reliability.busy()||reliabilityMigration.busy()||!diagnostics.start()){
-        html(res,409,shell('<main><p>Диагностика уже выполняется или недавно запускалась.</p><a href="/app/analytics#kaiten-diagnostics">Вернуться к аналитике</a></main>'));return
+        html(res,409,settingsPage(me,"diagnostics",'<main><p>Диагностика уже выполняется или недавно запускалась.</p><a href="/app/settings/diagnostics#kaiten-diagnostics">Вернуться</a></main>'));return
       }
-      res.writeHead(303,{Location:"/app/analytics#kaiten-diagnostics","Cache-Control":"no-store"});res.end();return
+      res.writeHead(303,{Location:"/app/settings/diagnostics#kaiten-diagnostics","Cache-Control":"no-store"});res.end();return
     }
     if(path!=="/api/analytics/diagnostics.xlsx" || req.method!=="GET"){send(res,405,{error:"method_not_allowed"});return}
     const {report}=diagnostics.status();
@@ -235,7 +254,8 @@ const server=http.createServer(async(req,res)=>{
     res.end(workbook);return
   }
   if(path==="/app/analytics/history"){
-    const access=historyAccess(await auth.user(req),req.method,sameOrigin(req));
+    const me=await auth.user(req);
+    const access=historyAccess(me,req.method,sameOrigin(req));
     if(access!==200){send(res,access,{error:"Нет доступа или недопустимый запрос"});return}
     if(req.method==="GET"){
       html(res,200,historyAdminPanel(await historyAdmin.status(),escapeHtml));return
@@ -248,30 +268,53 @@ const server=http.createServer(async(req,res)=>{
     try{historyAdmin.start(fields.get("action"),{volumeChecked:fields.get("volumeChecked")==="yes"});}
     catch(error){
       if(!error.status)throw error;
-      html(res,error.status,shell(`<main><p>${escapeHtml(error.message)}</p><a href="/app/analytics#history-sync">Вернуться к аналитике</a></main>`));return
+      html(res,error.status,settingsPage(me,"integrations",`<main><p>${escapeHtml(error.message)}</p><a href="/app/settings/integrations#history-sync">Вернуться</a></main>`));return
     }
-    res.writeHead(303,{Location:"/app/analytics#history-sync","Cache-Control":"no-store"});res.end();return
+    res.writeHead(303,{Location:"/app/settings/integrations#history-sync","Cache-Control":"no-store"});res.end();return
   }
-  if(["/app/analytics","/api/analytics","/api/analytics.xlsx"].includes(path)&&req.method==="GET"){
+  if(["/app/settings/integrations","/app/settings/diagnostics"].includes(path)&&req.method==="GET"){
     const me=await auth.user(req);
-    if(!me&&path==="/app/analytics"){res.writeHead(303,{Location:"/","Cache-Control":"no-store"});res.end();return}
+    if(!me){redirect(res,"/");return}
+    if(me.role!=="admin"){send(res,403,{error:"Нет доступа"});return}
+    const state=await enrichment.status();
+    const status=await reliability.status();
+    const coverage=state.available?await readKaitenCoverage(pool,config.spaceId,status.reference).catch(()=>null):null;
+    const tab=path.endsWith("/diagnostics")?"diagnostics":"integrations";
+    const content=tab==="diagnostics"
+     ?reliabilityPanel(status,coverage,escapeHtml,"diagnostics")+diagnosticsPanel(diagnostics.status(),escapeHtml)
+     :reliabilityPanel(status,coverage,escapeHtml)+historyAdminPanel(await historyAdmin.status(),escapeHtml)+
+      enrichmentAdminPanel(state,escapeHtml)+'<p class="fit-anchor-nav"><a href="/app/analytics/sources#targeted-activity">Результаты проверки активности</a><a href="/app/kaiten">Задачи Kaiten и экспорт CSV</a></p>';
+    analyticsHtml(res,settingsPage(me,tab,`<main><h1>${tab==="diagnostics"?"Техническая диагностика":"Интеграции"}</h1>${content}</main>`,
+     tab==="integrations"?'<script src="/ui/history-progress.js" defer></script>':""));
+    return
+  }
+  if(["/app/analytics","/app/analytics/sources","/api/analytics","/api/analytics.xlsx"].includes(path)&&req.method==="GET"){
+    const me=await auth.user(req);
+    const page=path.startsWith("/app/");
+    if(!me&&page){res.writeHead(303,{Location:"/","Cache-Control":"no-store"});res.end();return}
     if(me?.role!=="admin"){send(res,me?403:401,{error:"Нет доступа"});return}
     const now=new Date();
     let filters;
     try{filters=reportFilters(url.searchParams,now)}catch(error){
-      if(path==="/app/analytics")html(res,400,shell(`<main><h1>Аналитика Kaiten</h1><p>${escapeHtml(error.message)}</p><a href="/app/analytics">Вернуться к отчёту</a></main>`));
+      if(page)html(res,400,appShell(me,"analytics",`<main><h1>Аналитика Kaiten</h1><p>${escapeHtml(error.message)}</p><a href="/app/analytics">Вернуться к отчёту</a></main>`));
       else send(res,400,{error:error.message});
       return
     }
     const report=await readReport(pool,config.spaceId,filters,now);
-    if(path==="/app/analytics"){
-      const state=await enrichment.status();
-      const status=await reliability.status();
-      const coverage=state.available?await readKaitenCoverage(pool,config.spaceId,status.reference).catch(()=>null):null;
-      const overview=reliabilityPanel(status,coverage,escapeHtml);
-      const panels=overview+historyAdminPanel(await historyAdmin.status(),escapeHtml)+diagnosticsPanel(diagnostics.status(),escapeHtml)+
-       enrichmentAdminPanel(state,escapeHtml)+(state.activity?targetedActivityPanel({report:state.activity},escapeHtml):"");
-      analyticsHtml(res,shell(analyticsPage(report,escapeHtml,panels),'<script src="/ui/history-progress.js" defer></script>'));return
+    if(page){
+      const sources=path.endsWith("/sources");
+      let additional="";
+      if(sources){
+       const state=await enrichment.status();
+       const status=await reliability.status();
+       const coverage=state.available?await readKaitenCoverage(pool,config.spaceId,status.reference).catch(()=>null):null;
+       const activity=state.stages?.activity;
+       additional=reliabilityPanel(status,coverage,escapeHtml,"sources")+
+        targetedActivityPanel({report:state.activity,running:state.running==="activity",failed:activity?.state==="failed"},escapeHtml)+
+        '<p><a href="/app/settings/integrations#kaiten-enrichment">Управление дополнительными источниками и запуск проверки</a></p>';
+      }
+      analyticsHtml(res,appShell(me,"analytics",analyticsPage(report,escapeHtml,{page:sources?"sources":"dynamics",additional}),
+       sources?"":'<script src="/ui/navigation-legacy.js" defer></script>'));return
     }
     if(path==="/api/analytics"){send(res,200,report);return}
     const workbook=await analyticsWorkbook(report);
@@ -289,7 +332,7 @@ const server=http.createServer(async(req,res)=>{
     html(res,200,await dashboard(me));return
   }
   if(path.startsWith("/ui/")&&req.method==="GET"){
-    const asset=path.slice(4),mime={"history-progress.js":"application/javascript; charset=utf-8","form-admin.js":"application/javascript; charset=utf-8","form-schema.js":"application/javascript; charset=utf-8","form-render.js":"application/javascript; charset=utf-8","form-admin.css":"text/css; charset=utf-8","registry.js":"application/javascript; charset=utf-8","registry.css":"text/css; charset=utf-8","app.js":"application/javascript; charset=utf-8","intake.js":"application/javascript; charset=utf-8","request-fields.js":"application/javascript; charset=utf-8","server-bridge.js":"application/javascript; charset=utf-8","style.css":"text/css; charset=utf-8","intake.css":"text/css; charset=utf-8","favicon.svg":"image/svg+xml","brand-dark.svg":"image/svg+xml","brand-light.svg":"image/svg+xml"}[asset];
+    const asset=path.slice(4),mime={"navigation-menu.js":"application/javascript; charset=utf-8","navigation.css":"text/css; charset=utf-8","navigation-legacy.js":"application/javascript; charset=utf-8","history-progress.js":"application/javascript; charset=utf-8","form-admin.js":"application/javascript; charset=utf-8","form-schema.js":"application/javascript; charset=utf-8","form-render.js":"application/javascript; charset=utf-8","form-admin.css":"text/css; charset=utf-8","registry.js":"application/javascript; charset=utf-8","registry.css":"text/css; charset=utf-8","app.js":"application/javascript; charset=utf-8","intake.js":"application/javascript; charset=utf-8","request-fields.js":"application/javascript; charset=utf-8","server-bridge.js":"application/javascript; charset=utf-8","style.css":"text/css; charset=utf-8","intake.css":"text/css; charset=utf-8","favicon.svg":"image/svg+xml","brand-dark.svg":"image/svg+xml","brand-light.svg":"image/svg+xml"}[asset];
     if(!mime){send(res,404,{error:"not_found"});return}
     if(!["favicon.svg","brand-dark.svg","brand-light.svg"].includes(asset)){const me=await auth.user(req);if(!me){send(res,401,{error:"unauthorized"});return}}
     const content=await readFile(new URL("../public/ui/"+asset,import.meta.url));

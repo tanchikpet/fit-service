@@ -42,6 +42,6 @@ export function historyAdminPanel({counts,ready,trial,fresh,job},escape) {
    ${action("pending","Загрузить историю",true)}
   </form>` : `<p>${action("pending","Загрузить историю",false)}</p>`}
   <p>Можно закрыть страницу во время загрузки. После остановки повторный запуск продолжит с ожидающих карточек.</p>
-  <a href="/app/analytics#history-sync" id="history-progress-refresh">Обновить статус</a>
+  <a href="/app/settings/integrations#history-sync" id="history-progress-refresh">Обновить статус</a>
  </section>`;
 }

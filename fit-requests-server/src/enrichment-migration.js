@@ -145,5 +145,5 @@ export function migrationResult({applied,counts,token,readiness},escape,reliabil
  ${reliability?`<p><label>Свободно на томе PostgreSQL, МиБ <input type="number" name="free" min="${FREE_MIB}" inputmode="numeric" required></label></p>`:""}
  <button class="button" name="action" value="apply">Применить миграцию ${number}</button>
  </form><p>Подтверждение действует пять минут.</p>`:""}
- <p><a href="/app/analytics${"#"+anchor}">Вернуться к аналитике</a></p></section></main>`;
+ <p><a href="/app/settings/integrations#${anchor}">Вернуться к интеграциям</a></p></section></main>`;
 }

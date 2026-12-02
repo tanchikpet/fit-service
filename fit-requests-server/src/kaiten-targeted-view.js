@@ -4,7 +4,7 @@ function table(columns,rows,escape){
  '</tbody></table></div>';
 }
 export function targetedActivityPanel({report,running,failed},escape){
- const status=running?'Проверка выполняется. <a href="/app/analytics#targeted-activity">Обновить статус</a>':
+ const status=running?'Проверка выполняется. <a href="">Обновить статус</a>':
   failed?"Проверку завершить не удалось.":report?"Проверка завершена.":"Проверка ещё не запускалась.";
  return `<details class="card" id="targeted-activity"${report||running||failed?" open":""}><summary><strong>Целевая проверка активности Kaiten</strong></summary>
  <p>Проверка только на чтение. Фильтрация API проверяется по actions. Совпадение по сущностям оценивается локально, поскольку для них не документирован отдельный фильтр.</p>

@@ -35,13 +35,18 @@ function runResult(row,escape){
  ${v.invalidAuthors?` · Непригодных авторов ${v.invalidAuthors}`:""}</li>`).join("")}</ul></div>`;
 }
 
-export function reliabilityPanel(state,coverage,escape){
+export function reliabilityPanel(state,coverage,escape,view="integrations"){
  const {run}=state;
  const authors=coverage?.authors;
  const issues=coverage?.source_issues??[];
  const count=category=>issues.filter(row=>row.category===category).reduce((sum,row)=>sum+row.total,0);
  const canResume=run?.outcome?.operatorPaused||["401","403"].includes(run?.outcome?.paused);
- return `<section class="card" id="kaiten-sync"><h2>Синхронизация Kaiten</h2><style>#kaiten-sync{min-width:0;overflow-wrap:anywhere}#kaiten-sync .button{white-space:normal;max-width:100%;margin:4px 0}#kaiten-sync .tablewrap{max-width:100%;overflow-x:auto}</style>
+ const integrations=view==="integrations";
+ const diagnostics=view==="diagnostics";
+ const sources=view==="sources";
+ return `<section class="card" id="${integrations?"kaiten-sync":diagnostics?"kaiten-run-log":"kaiten-source-coverage"}">
+ <h2>${integrations?"Синхронизация Kaiten":diagnostics?"Журнал синхронизации Kaiten":"Дополнительные источники Kaiten"}</h2>
+ ${integrations?`
  <p>${state.available?(run?.outcome?.operatorPaused?"Остановлено администратором":run?.outcome?.paused?escape(reasonLabel[run.outcome.paused]??"Пауза"):
   state.busy?"Выполняется партия":run?.finished_at?"Контрольный проход завершён":run?"Проход ожидает следующую партию":"Ожидает запуска"):"Требуется миграция 003"}</p>
  <p>Последний успешный проход ${format(run?.last_success_at)} · Следующий плановый ${state.enabled?format(state.next):"расписание выключено"}</p>
@@ -54,16 +59,20 @@ export function reliabilityPanel(state,coverage,escape){
  ${state.available?`<p>В очереди: новые — ${state.new}, первоначально незагруженные источники — ${state.initial}, изменённые — ${state.updated}, повторы ошибок — ${state.repair}, истории — ${state.history}. Обновление данных карточек выполняется партиями до ${state.urgentLimit}.</p>`:
   '<form method="post" action="/app/analytics/kaiten-reliability-migration"><button class="button" name="action" value="prepare">Проверить готовность миграции 003</button></form>'}
  ${state.available&&state.resourceLimit?`<form method="post" action="/app/analytics/kaiten-sync">${run&&!run.finished_at?`<button class="button" name="kind" value="${canResume?"resume":"pause"}">${canResume?"Продолжить проход":"Остановить после партии"}</button>`:`<button class="button" name="kind" value="manual">Запустить контрольный проход</button>`}</form>`:""}
- ${!coverage?"<p>Контрольные агрегаты пока недоступны.</p>":""}
  ${state.available&&!state.resourceLimit?"<p>Перед запуском задайте лимит размера базы.</p>":""}
- ${coverage?`<details><summary>Техническая диагностика и полнота данных</summary>
  ${state.available&&state.resourceLimit?`<form method="post" action="/app/analytics/kaiten-sync">
   <button class="button" name="kind" value="checklists">Перепроверить ошибки чек-листов</button>
   <button class="button" name="kind" value="authors">Дополнить авторов перемещений</button>
  </form>`:""}
+ <p><a href="/app/settings/diagnostics#kaiten-run-log">Журнал и диагностика</a></p>`:""}
+ ${diagnostics?`
  ${state.available?`<form method="post" action="/app/analytics/kaiten-incident"><button class="button">Проверить причины ошибок</button></form>`:""}
  ${(state.runs??[]).filter(row=>row.kind!=="urgent").map(row=>runResult(row,escape)).join("")}
- <p>Карточек с HTTP 403 одновременно по семи источникам — ${coverage.common_forbidden}. Из них с HTTP 403 при чтении истории — ${coverage.common_forbidden_with_history}.</p>
+ ${issues.length?`<details><summary>Причины недоступности и ошибок</summary><ul>
+ ${issues.map(row=>`<li>${escape(issueNames[row.category])} · ${escape(row.source)} · HTTP ${row.http_status??"не сохранён"} · ${row.total}</li>`).join("")}</ul></details>`:""}
+ ${coverage?`<p>Карточек с HTTP 403 одновременно по семи источникам — ${coverage.common_forbidden}. Из них с HTTP 403 при чтении истории — ${coverage.common_forbidden_with_history}.</p>`:""}
+ `:""}
+ ${sources&&coverage?`
  <p>История сохранена у ${coverage.history.cards} карточек. Старым загрузчиком авторов проверено ${coverage.history.legacyAuthorCards} карточек.</p>
  <p>Авторы событий: явно отсутствуют — ${authors.noAuthor}, поле отсутствует в ответе — ${authors.fieldMissing}, значение непригодно — ${authors.invalidAuthor},
   событие ещё не проверено — ${authors.unprocessed}, последняя загрузка истории завершилась ошибкой — ${authors.failed} непроверенных событий.</p>
@@ -71,8 +80,6 @@ export function reliabilityPanel(state,coverage,escape){
   ссылки за пределы сохранённой выборки — ${coverage.external_relation_ids}.</p>
  <p>Заполнено: тип — ${coverage.fields.types}, срок — ${coverage.fields.due}, оценка — ${coverage.fields.estimate},
   владелец — ${coverage.fields.owners}, участники — ${coverage.fields.members}, RR Приоритет — ${coverage.fields.priority} (${coverage.cards?(coverage.fields.priority*100/coverage.cards).toFixed(1):"—"}%).</p>
- ${issues.length?`<details><summary>Причины недоступности и ошибок</summary><ul>
- ${issues.map(row=>`<li>${escape(issueNames[row.category])} · ${escape(row.source)} · HTTP ${row.http_status??"не сохранён"} · ${row.total}</li>`).join("")}</ul></details>`:""}
  <div class="tablewrap"><table><thead><tr><th>Источник</th><th>Результат</th><th>HTTP</th><th>Объектов</th><th>Со снимком</th></tr></thead><tbody>
  ${(coverage.sources??[]).map(row=>`<tr><td>${escape(row.source)}</td><td>${escape(row.result==="error"&&row.http_status===200?"Поле недоступно":statusLabels[row.result]??row.result)}</td><td>${row.http_status??"—"}</td><td>${row.total}</td><td>${row.saved}</td></tr>`).join("")}
  </tbody></table></div>
@@ -87,5 +94,5 @@ export function reliabilityPanel(state,coverage,escape){
  ${(coverage.priority_by_group??[]).map(row=>`<tr><td>${row.year}</td><td>${escape(row.board_name??unknown(row.board_id))}</td><td>${escape(row.type_name??unknown(row.type))}</td><td>${escape(priorityName(row.rr,row.priority_name))}</td><td>${row.total}</td></tr>`).join("")}
  </tbody></table></div></details>
  <p>Подтверждения владельца процесса ждут колонки доски 898832: ${historicalColumns.join(", ")}.
-  Расчёт выполнения и KPI недоступен. Данные отражают сохранённую выборку.</p></details>`:""}</section>`;
+  Расчёт выполнения и KPI недоступен. Данные отражают сохранённую выборку.</p>`:sources?"<p>Контрольные агрегаты пока недоступны.</p>":""}</section>`;
 }

@@ -160,7 +160,23 @@ test("request and Kaiten HTTP responses respect the caller's role and ownership"
   assert.equal((await request(incident,{as:"admin",method:"POST",body:{},form:true})).status,409);
   assert.equal((await request(diagnosticExcel,{as:"one"})).status,403);
   assert.equal((await request(diagnosticExcel,{as:"admin"})).status,404);
-  assert.match(await (await request("/app/analytics",{as:"admin"})).text(),/Диагностика данных Kaiten/);
+  const dynamics=await (await request("/app/analytics?from=2026-01&to=2026-03",{as:"admin"})).text();
+  assert.match(dynamics,/Динамика задач/);
+  assert.match(dynamics,/<option value="2026-01" selected>Январь 2026<\/option>/);
+  assert.match(dynamics,/<option value="2026-03" selected>Март 2026<\/option>/);
+  assert.doesNotMatch(dynamics,/type="month"/);
+  assert.match(dynamics,/href="\/app\/analytics\/sources\?from=2026-01&amp;to=2026-03/);
+  assert.doesNotMatch(dynamics,/Диагностика данных Kaiten|name="schedule"/);
+  const sources=await (await request("/app/analytics/sources?from=2026-01&to=2026-03",{as:"admin"})).text();
+  assert.match(sources,/Неподтверждённые колонки|Как рассчитан отчёт/);
+  assert.match(sources,/href="\/app\/analytics\?from=2026-01&amp;to=2026-03/);
+  const integrations=await (await request("/app/settings/integrations",{as:"admin"})).text();
+  assert.match(integrations,/id="history-sync"/);
+  assert.doesNotMatch(integrations,/Диагностика данных Kaiten/);
+  assert.match(await (await request("/app/settings/diagnostics",{as:"admin"})).text(),/Диагностика данных Kaiten/);
+  assert.match(await (await request("/app/settings/request-types",{as:"admin"})).text(),/aria-current="page">Настройки/);
+  assert.equal((await request("/app/settings/integrations",{as:"one"})).status,403);
+  assert.equal((await request("/app/analytics/sources",{as:"one"})).status,403);
   assert.equal((await request(diagnostic,{as:"admin",method:"POST",body:{},form:true})).status,303);
   assert.equal((await request(diagnostic,{as:"admin",method:"POST",body:{},form:true})).status,409);
   const catalog=await (await request("/api/form-types",{as:"one"})).json();
@@ -220,7 +236,7 @@ test("request and Kaiten HTTP responses respect the caller's role and ownership"
    for(const as of ["one","two","admin"]){
     const response=await request(page,{as});
     assert.equal(response.status,200);
-    assert.equal((await response.text()).includes('href="/app/kaiten"'),as==="admin");
+    assert.equal((await response.text()).includes('href="/app/settings"'),as==="admin");
    }
   }
   const dashboard=await request("/app/kaiten",{as:"admin"});
