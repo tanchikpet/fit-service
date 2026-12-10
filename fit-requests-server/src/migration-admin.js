@@ -78,7 +78,7 @@ async function migrationStatus(db) {
  const journalState=verifyGroup(rows,"journal");
  const {rows:[permissions]}=await db.query(`SELECT
   COALESCE(has_schema_privilege(current_schema(),'USAGE') AND has_schema_privilege(current_schema(),'CREATE'),false) AS "canCreate",
-  NOT pg_is_in_recovery() AND NOT current_setting('transaction_read_only')::boolean AS writable,
+  NOT pg_is_in_recovery() AND NOT current_setting('default_transaction_read_only')::boolean AS writable,
   CASE WHEN to_regclass('fit_migration_attempts') IS NULL THEN true
    ELSE has_table_privilege(to_regclass('fit_migration_attempts'),'SELECT')
     AND has_table_privilege(to_regclass('fit_migration_attempts'),'INSERT')
@@ -110,6 +110,41 @@ async function migrationStatus(db) {
  return {versions,journalState};
 }
 
+async function readStatus(pool) {
+ const db=await pool.connect();
+ let discard=false, locked=false;
+ const connectionLost=()=>{discard=true;};
+ db.on("error",connectionLost);
+ try {
+  // Take the guard before PostgreSQL establishes the snapshot used to read the outcome.
+  const {rows:[lock]}=await db.query("SELECT pg_try_advisory_lock_shared($1) AS acquired",[HISTORY_LOCK]);
+  locked=lock.acquired;
+  await db.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+  await db.query("SET LOCAL statement_timeout='10s'");
+  const status=await migrationStatus(db);
+  for(const entry of status.versions) {
+   if(!entry.eligible||entry.last?.state!=="started") continue;
+   if(lock.acquired) entry.last={...entry.last,state:"interrupted",error_code:"interrupted"};
+   else {
+    entry.eligible=false;
+    entry.blockers.push("Дождитесь подтверждения результата предыдущей попытки.");
+   }
+  }
+  await db.query("COMMIT");
+  return status;
+ } catch(error) {
+  try {await db.query("ROLLBACK");} catch {discard=true;}
+  throw error;
+ } finally {
+  if(locked&&!discard) {
+   try {await db.query("SELECT pg_advisory_unlock_shared($1)",[HISTORY_LOCK]);}
+   catch {discard=true;}
+  }
+  db.removeListener("error",connectionLost);
+  db.release(discard);
+ }
+}
+
 function transactionBody(sql) {
  // Only the pinned migration is eligible. Its outer transaction is owned by the runner.
  const wrapper=/^BEGIN;\s*([\s\S]+?)\s*COMMIT;\s*$/;
@@ -129,7 +164,7 @@ export function makeMigrationAdmin({pool, now=()=>Date.now(), busy=()=>false}) {
   return entry;
  }
  async function prepare(actor,session,version,hash) {
-  const status=await migrationStatus(pool);
+  const status=await readStatus(pool);
   const entry=pick(status,version,hash);
   if(entry.verified) return {status};
   const timestamp=now();
@@ -146,7 +181,7 @@ export function makeMigrationAdmin({pool, now=()=>Date.now(), busy=()=>false}) {
   tokens.delete(id);
   if(busy()) throw fixedError("lock",errorMessages.lock);
   const db=await pool.connect();
-  let locked=false, attempt=null, discard=false;
+  let locked=false, attempt=null, discard=false, committing=false;
   const connectionLost=()=>{discard=true;};
   db.on("error",connectionLost);
   try {
@@ -168,7 +203,9 @@ export function makeMigrationAdmin({pool, now=()=>Date.now(), busy=()=>false}) {
     WHERE version=$1 AND state='started'`,[version]);
    const {rows:[created]}=await db.query(`INSERT INTO fit_migration_attempts(version,hash,actor,state)
     VALUES($1,$2,$3,'started') RETURNING id`,[version,hash,actor]);
+   committing=true;
    await db.query("COMMIT");
+   committing=false;
    attempt=created.id;
 
    await db.query("BEGIN");
@@ -179,15 +216,22 @@ export function makeMigrationAdmin({pool, now=()=>Date.now(), busy=()=>false}) {
    const {rowCount}=await db.query(`UPDATE fit_migration_attempts SET state='applied',finished_at=clock_timestamp()
     WHERE id=$1 AND state='started'`,[attempt]);
    if(rowCount!==1) throw fixedError("journal","Журнал миграции не подтверждён.");
+   committing=true;
    await db.query("COMMIT");
+   committing=false;
   } catch(error) {
-   const safe=publicError(error);
-   try {
-    await db.query("ROLLBACK");
-    if(attempt) await db.query(`UPDATE fit_migration_attempts SET state='failed',finished_at=clock_timestamp(),error_code=$2
-     WHERE id=$1 AND state='started'`,[attempt,safe.publicCode]);
-   } catch {discard=true;}
-   throw safe;
+   if(committing) {
+    // COMMIT may have completed even when the connection returns no acknowledgement.
+    discard=true;
+   } else {
+    const safe=publicError(error);
+    try {
+     await db.query("ROLLBACK");
+     if(attempt) await db.query(`UPDATE fit_migration_attempts SET state='failed',finished_at=clock_timestamp(),error_code=$2
+      WHERE id=$1 AND state='started'`,[attempt,safe.publicCode]);
+    } catch {discard=true;}
+    throw safe;
+   }
   } finally {
    if(locked&&!discard) {
     try {await db.query("SELECT pg_advisory_unlock($1)",[HISTORY_LOCK]);}
@@ -196,8 +240,16 @@ export function makeMigrationAdmin({pool, now=()=>Date.now(), busy=()=>false}) {
    db.removeListener("error",connectionLost);
    db.release(discard);
   }
+  if(committing) {
+   const recovered=await readStatus(pool).catch(()=>null);
+   const entry=recovered?.versions.find(row=>row.version===version);
+   if(entry?.applied?.hash===hash) return;
+   if(entry?.eligible && entry.last?.state==="interrupted")
+    throw fixedError("interrupted","Транзакция не сохранилась. Пройдите проверку готовности перед новой попыткой.");
+   throw fixedError("commit_unknown","Подтверждение COMMIT не получено. Проверьте схему и журнал перед повтором.");
+  }
  }
- return {status:()=>migrationStatus(pool),prepare,apply};
+ return {status:()=>readStatus(pool),prepare,apply};
 }
 
 export function describeAttempt(attempt) {
