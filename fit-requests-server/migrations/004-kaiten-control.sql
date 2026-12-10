@@ -40,4 +40,10 @@ CREATE TABLE IF NOT EXISTS kaiten_control_actions (
 );
 CREATE INDEX IF NOT EXISTS kaiten_control_actions_lookup
  ON kaiten_control_actions(space_id,kind,card_id,event_id,id DESC);
+INSERT INTO kaiten_control_actions(space_id,card_id,actor,kind,enabled)
+SELECT 332384,seed.card_id,'migration:004','test',true
+FROM (VALUES (76987130),(76997070),(77025087)) AS seed(card_id)
+WHERE NOT EXISTS (
+ SELECT FROM kaiten_control_actions a WHERE a.space_id=332384 AND a.card_id=seed.card_id AND a.kind='test'
+);
 COMMIT;

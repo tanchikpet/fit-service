@@ -101,8 +101,13 @@ export function snapshotPage(row,e) {
 }
 export function planPage(plan,events,moves,e) {
  const rows=plan.entries.map(entry=>{
-  const found=candidates(entry,events.get(entry.id)??[],plan);
-  return `<details><summary>${e(entry.id)} · ${found.length===0?"Не подтверждено":found.length===1?"Найдено событие":"Несколько совпадений"}</summary>
+  const history=events.get(entry.id)??[];
+  const found=candidates(entry,history,plan);
+  const changed=history.some((r,i)=>i>0 && new Date(r.changed_at)>=new Date(plan.starts_at) &&
+   ["board_id","column_id","lane_id"].some(k=>String(r[k]??"")!==String(history[i-1][k]??"")));
+  const status=found.length===1?"Найдено событие":found.length>1?"Несколько совпадений":
+   changed?"Фактический маршрут отличается от плана":"Не подтверждено";
+  return `<details><summary>${e(entry.id)} · ${status}</summary>
    <p>${e(Object.values(entry.from).join(" / "))} → ${e(Object.values(entry.to).join(" / "))} · ${e(entry.reason)}</p>
    ${found.map(ev=>`<form method="post" action="${path}">${field("plan",plan.id)}${field("card",entry.id)}${field("event",ev.event_id)}
    <p>${e(when(ev.changed_at))} · событие ${e(ev.event_id)} ${plan.approved_at?moves.has(entry.id+"/"+ev.event_id)?buttons("revoke","Отменить отметку"):buttons("confirm","Подтвердить событие"):""}</p></form>`).join("")}</details>`;

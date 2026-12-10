@@ -19,6 +19,7 @@ export const methodology = [
  "Положительные значения отражают известные записи и могут быть неполными. После ошибки учитываются ранее полученные события. Ноль относится только к доступным данным. «Нет данных» обозначает недоступный показатель.",
  "Период ограничивает события создания и поступления. Состав отражает последние сохранённые состояния, которые могли быть обновлены в разное время.",
  "Месяцы и время отображаются по Новосибирску. Для сопоставления годов выбирайте одинаковые завершённые месяцы.",
+ "Технический охват включает тестовые карточки. Рабочие показатели исключают их по сохранённой отметке.",
  "Подтверждённые административные входы не учитываются как поступления. Остальные массовые переносы входят в поступления. Выполнение, производительность и соблюдение сроков требуют подтверждённых бизнес-правил и исторических соответствий."
 ];
 
@@ -170,15 +171,12 @@ export async function readReport(pool,spaceId,filters,now) {
    event.ignoreArrival = marked || Boolean(prior?.ignoreArrival && prior.board_id===event.board_id);
    previous.set(event.card_id,event);
   }
-  // List historical boards even when a single board was selected.
-  const historicalBoards = filters.board ? (await client.query(
-   "SELECT DISTINCT board_id FROM kaiten_location_events WHERE space_id=$1 AND board_id IS NOT NULL",[spaceId])).rows : [];
   await client.query("COMMIT");
   const cards = rows.map(card => ({...card,test:tests.has(String(card.id)),created:kaitenTimestamp(card.created),parent:parentStatus(
    card.has_parents_ids ? card : {parents_count:card.parents_count}
   )}));
   return buildReport({spaceId,cards,events,syncAt:sync?.last_success_at ?? null,
-   syncFailed:Boolean(sync?.last_error),filters,historicalBoards:historicalBoards.map(row => row.board_id),now});
+   syncFailed:Boolean(sync?.last_error),filters,now});
  } catch (error) {
   await client.query("ROLLBACK");
   throw error;

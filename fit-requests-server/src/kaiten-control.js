@@ -266,12 +266,12 @@ export async function liveCompare(db,config,board,fetcher=fetch) {
  inFlight.add(key);
  lastCompare.set(key,Date.now());
  try {
- const api=makeEnrichmentApi({config,fetcher,maxRequests:3,maxAttempts:1,signal:AbortSignal.timeout(16000)});
- const {data}=await api.get("/spaces/"+config.spaceId+"/boards/"+board);
- if(String(data?.id)!==board||!Array.isArray(data.columns)||!Array.isArray(data.lanes)) throw invalid("Kaiten не вернул полную структуру доски");
- const saved=(await dictionaries(db,config.spaceId)).filter(r=>r.source==="boards"&&r.entity_id===board ||
+  const api=makeEnrichmentApi({config,fetcher,maxRequests:3,maxAttempts:1,signal:AbortSignal.timeout(16000)});
+  const {data}=await api.get("/spaces/"+config.spaceId+"/boards/"+board);
+  if(String(data?.id)!==board||!Array.isArray(data.columns)||!Array.isArray(data.lanes)) throw invalid("Kaiten не вернул полную структуру доски");
+  const saved=(await dictionaries(db,config.spaceId)).filter(r=>r.source==="boards"&&r.entity_id===board ||
   r.source==="columns:"+board||r.source==="lanes:"+board);
- return compare(board,saved,{boards:[data],columns:data.columns,lanes:data.lanes});
+  return compare(board,saved,{boards:[data],columns:data.columns,lanes:data.lanes});
  } finally {inFlight.delete(key);}
 }
 
