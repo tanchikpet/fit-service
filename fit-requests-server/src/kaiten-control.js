@@ -53,7 +53,7 @@ function index(rows) {
  return new Map(rows.map(row=>[row.source+"/"+row.entity_id,row.value]));
 }
 function sourceState(row,updatedAt) {
- if (!row) return {status:"не загружено"};
+ if (!row) return {status:"не загружено",stale:false,at:null,http:null};
  const status = {empty:"подтверждено пусто",ok:"получено",field_unavailable:"недоступно",
   forbidden:"недоступно",not_found:"недоступно",error:"ошибка"}[row.result]??row.result;
  const stale = Boolean(row.last_success_at && updatedAt && new Date(row.last_success_at) < new Date(updatedAt));
@@ -80,6 +80,12 @@ function cardValue(card,sources,dict,test,base) {
  const column=dict.get("columns:"+card.board_id+"/"+card.column_id);
  const blockers=payload("blockers");
  const active=Array.isArray(blockers)?blockers.filter(b=>b.released===false):null;
+ const blockerState=sourceState(sources.blockers,card.updated_at);
+ const blockerListCurrent=active!==null&&!blockerState.stale&&["получено","подтверждено пусто"].includes(blockerState.status);
+ const blocked=typeof d.blocked==="boolean"?d.blocked:null;
+ const blockerCount=blockerListCurrent&&blockers.every(b=>typeof b.released==="boolean")?active.length:null;
+ // A current card flag and an older auxiliary snapshot can disagree.
+ const consistentCount=blockerCount!==null&&(blocked===null||blocked===(blockerCount>0))?blockerCount:null;
  const roles=payload("members");
  const members=Array.isArray(roles)?roles.map(r=>r.id):card.member_ids;
  const rolesById=new Map((Array.isArray(roles)?roles:[]).map(r=>[String(r.id),r]));
@@ -108,9 +114,18 @@ function cardValue(card,sources,dict,test,base) {
   size:card.estimate_raw,unit:card.estimate_unit,size_text:card.estimate_text,tags:Array.isArray(tags)?tags.map(id=>({id,name:label("tags",id)})):null,
   properties,parents:payload("detail")?.parents_ids??d.parents_ids??null,
   children:captured("children",d.children_ids),relations:d.related_card_ids??(Array.isArray(d.related_cards)?d.related_cards.map(r=>r?.id??r):null),external_links:payload("links")??null,
-  blocked:typeof d.blocked==="boolean"?d.blocked:active===null?null:active.length?true:blockers.every(b=>b.released===true)?false:null,
-  active_blockers:active===null || blockers.some(b=>typeof b.released!=="boolean")?null:active.length,
-  blockers:active,all_blockers:blockers??null,synced_at:card.synced_at,history:card.history??null,sources:states
+  blocked:blocked??(consistentCount===null?null:consistentCount>0),
+  active_blockers:blocked===false?0:consistentCount,
+  blockers:blocked===false?[]:blockerListCurrent?active:null,all_blockers:blockers??null,synced_at:card.synced_at,history:card.history??null,sources:states
+ };
+}
+export function snapshotCoverage(cards) {
+ return {
+  withoutHistory:cards.filter(c=>!c.history?.last_success_at).length,
+  historyNeedsReview:cards.filter(c=>c.history?.last_success_at&&
+   (!["loaded","empty"].includes(c.history.result)||new Date(c.updated)>new Date(c.history.last_attempt_at))).length,
+  incompleteSources:cards.filter(c=>Object.values(c.sources).some(x=>x.stale||
+   !["получено","подтверждено пусто"].includes(x.status))).length
  };
 }
 export async function dataset(db,config,f,cardId=null) {
@@ -136,7 +151,7 @@ export async function dataset(db,config,f,cardId=null) {
  const structure=dict.filter(r=>r.source==="boards"?f.board.includes(r.entity_id):
   /^(columns|lanes|subcolumns):/.test(r.source) && (f.board.includes(r.source.split(":")[1]) ||
    dict.some(c=>f.board.includes(c.source.split(":")[1])&&c.source.startsWith("columns:")&&r.source==="subcolumns:"+c.entity_id)));
- return {version:1,at:new Date().toISOString(),structure,timeZone:"Asia/Novosibirsk",boards:f.board,cards,dict,sync};
+ return {version:1,at:new Date().toISOString(),structure,timeZone:"Asia/Novosibirsk",boards:f.board,cards,dict,sync,coverage:snapshotCoverage(cards)};
 }
 
 export async function cardDiagnostic(db,config,id) {
@@ -191,13 +206,21 @@ export function csv(rows) {
   return '"'+str.replaceAll('"','""')+'"';
  }).join(";")).join("\r\n")+"\r\n";
 }
+function exportDate(value) {
+ return value!=null && Number.isFinite(Date.parse(value)) &&
+  !(typeof value==="string"&&/^\d{4}-\d\d-\d\d$/.test(value))?local(value):value;
+}
 export function exportCsv(snapshot) {
  const keys=Object.keys(headings);
  const dates=new Set(["created","updated","due","completed","synced_at","history_at","at"]);
  return csv([Object.values(headings),...snapshot.cards.map(c=>keys.map(k=>{
-  const v=k==="at"?snapshot.at:k==="history_at"?c.history?.last_success_at:c[k];
-  return dates.has(k) && typeof v!=="undefined" && v!==null && Number.isFinite(Date.parse(v))
-   && !(typeof v==="string"&&/^\d{4}-\d\d-\d\d$/.test(v))?local(v):v;
+  if(k==="blockers"&&Array.isArray(c.blockers)) return c.blockers.map(blocker=>
+   Object.fromEntries(Object.entries(blocker).map(([key,value])=>
+    [key,["created","updated","released_at"].includes(key)?exportDate(value):value])));
+  if(k==="sources") return Object.fromEntries(Object.entries(c.sources).map(([source,state])=>
+   [source,{...state,at:exportDate(state.at)}]));
+  const value=k==="at"?snapshot.at:k==="history_at"?c.history?.last_success_at:c[k];
+  return dates.has(k)?exportDate(value):value;
  }))]);
 }
 export const planHeaders=["ID карточки","Целевая доска ID","Целевая колонка ID","Целевая дорожка ID","Причина"];

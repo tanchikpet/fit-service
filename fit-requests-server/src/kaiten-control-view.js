@@ -1,4 +1,4 @@
-import {BOARDS,candidates} from "./kaiten-control.js";
+import {BOARDS,candidates,snapshotCoverage} from "./kaiten-control.js";
 const path="/app/settings/kaiten-data";
 const exportPath="/app/analytics/card-export";
 const date=new Intl.DateTimeFormat("ru-RU",{dateStyle:"short",timeStyle:"medium",timeZone:"Asia/Novosibirsk"});
@@ -34,6 +34,13 @@ export function exportPage(data,f,e,search) {
  <p>Последняя основная синхронизация · ${e(when(data.sync?.last_success_at))}</p>
  <a class="button" href="${exportPath}.csv?${e(search)}">Скачать CSV</a>`);
 }
+function coverageWarning(data,e) {
+ const {withoutHistory,historyNeedsReview,incompleteSources}=data.coverage??snapshotCoverage(data.cards);
+ if (!withoutHistory&&!historyNeedsReview&&!incompleteSources&&data.sync?.last_success_at&&!data.sync.failed) return "";
+ return `<p role="status"><strong>Снимок может быть неполным.</strong> Без успешной истории: ${e(withoutHistory)}.
+ История требует проверки: ${e(historyNeedsReview)}. С неполными или устаревшими дополнительными источниками: ${e(incompleteSources)}.
+ Снимок отражает сохранённые данные.</p>`;
+}
 export function dataPage({summary,dict,snapshots,plans,ready,preview},e) {
  const s=summary.stats;
  const scope=r=>r.source==="boards"&&BOARDS.includes(r.entity_id)||BOARDS.some(b=>["columns:"+b,"lanes:"+b].includes(r.source));
@@ -62,7 +69,7 @@ export function dataPage({summary,dict,snapshots,plans,ready,preview},e) {
  ${ready?`<form method="get" action="${path}"><input type="hidden" name="preview" value="1"><fieldset><legend>Доски</legend>
  ${boardChecks(dict,preview?.boards??BOARDS,e)}</fieldset><button class="button">Проверить состав снимка</button></form>`:"<p>Для сохранения снимков и планов требуется миграция 004.</p>"}
  ${preview?`<p>Карточек ${preview.cards.length} · основная синхронизация ${e(when(preview.sync?.last_success_at))} · ${preview.sync?.failed?"последняя попытка завершилась ошибкой":"ошибка основной синхронизации не зафиксирована"}.</p>
- <p>Карточек с неполными или устаревшими дополнительными источниками: ${preview.cards.filter(c=>Object.values(c.sources).some(x=>x.stale||!["получено","подтверждено пусто"].includes(x.status))).length}. Снимок отражает сохранённые данные.</p>
+ ${coverageWarning(preview,e)}
  <form method="post" action="${path}" class="report-filters">${preview.boards.map(b=>field("board",b)).join("")}
  <label>Название <input name="title" required maxlength="200"></label><label>Причина <input name="reason" required maxlength="1000"></label>
  <label>Комментарий <input name="comment" maxlength="2000"></label>${buttons("snapshot","Создать контрольный снимок")}</form>`:""}
@@ -91,6 +98,7 @@ export function cardPage(data,ready,e) {
 export function snapshotPage(row,e) {
  return wrap(e(row.title),`<p><a href="${path}#snapshots">Контрольные снимки</a></p><p>${e(row.reason)} · ${e(row.comment)}</p>
  <p>${e(when(row.created_at))} · администратор ${e(row.actor)} · карточек ${row.content.cards.length} · формат ${row.content.version}</p>
+ ${coverageWarning(row.content,e)}
  <p><a href="${path}?snapshot=${row.id}&format=csv">Скачать CSV</a> · <a href="${path}?snapshot=${row.id}&format=dictionaries">Справочники JSON</a> · <a href="${path}?snapshot=${row.id}&format=template">Шаблон плана CSV</a></p>
  <details><summary>Состав карточек</summary>${table(["ID","Карточка","Доска","Колонка","Дорожка"],row.content.cards.map(c=>[c.id,c.title,c.board??c.board_id,c.column??c.column_id,c.lane??c.lane_id]),e)}</details>
  <section class="card"><h2>Импорт плана</h2><form method="post" action="${path}" enctype="multipart/form-data">
