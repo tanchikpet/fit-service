@@ -4,7 +4,7 @@ SELECT c.relname AS name, c.relkind AS kind,
    LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
    WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attname) AS columns,
  ARRAY(SELECT pg_get_constraintdef(x.oid) FROM pg_constraint x
-   WHERE x.conrelid=c.oid AND x.convalidated ORDER BY pg_get_constraintdef(x.oid)) AS constraints,
+   WHERE x.conrelid=c.oid AND x.contype<>'n' AND x.convalidated ORDER BY pg_get_constraintdef(x.oid)) AS constraints,
  ARRAY(SELECT jsonb_build_array(ci.relname,i.indisunique,i.indisprimary,
     substring(pg_get_indexdef(i.indexrelid) from ' USING .*')) FROM pg_index i
    JOIN pg_class ci ON ci.oid=i.indexrelid WHERE i.indrelid=c.oid AND i.indisvalid AND i.indisready

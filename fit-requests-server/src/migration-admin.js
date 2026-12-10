@@ -153,7 +153,8 @@ export function makeMigrationAdmin({pool, now=()=>Date.now(), busy=()=>false}) {
    const {rows:[lock]}=await db.query("SELECT pg_try_advisory_lock($1) AS acquired",[HISTORY_LOCK]);
    if(!lock.acquired) throw fixedError("lock",errorMessages.lock);
    locked=true;
-   if(pick(await migrationStatus(db),version,hash).verified) return;
+   const current=await migrationStatus(db);
+   if(pick(current,version,hash).verified) return;
    const entry=migrations.find(row=>row.version===version);
    const sql=read("../migrations/"+entry.file);
    if(sha(sql)!==entry.hash) throw fixedError("hash","Контрольная сумма файла изменилась.");
@@ -162,7 +163,7 @@ export function makeMigrationAdmin({pool, now=()=>Date.now(), busy=()=>false}) {
    // Persist the attempt first. Commit the success marker together with the schema.
    await db.query("BEGIN");
    await db.query("SET LOCAL lock_timeout='3s'; SET LOCAL statement_timeout='10s'");
-   await db.query(journal);
+   if(current.journalState==="missing") await db.query(journal);
    await db.query(`UPDATE fit_migration_attempts SET state='interrupted',finished_at=clock_timestamp(),error_code='interrupted'
     WHERE version=$1 AND state='started'`,[version]);
    const {rows:[created]}=await db.query(`INSERT INTO fit_migration_attempts(version,hash,actor,state)
