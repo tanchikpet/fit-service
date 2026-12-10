@@ -1,3 +1,7 @@
+import {makeMigrationAdmin} from "./migration-admin.js";
+import {migrationPage,migrationPath} from "./migration-admin-view.js";
+import * as control from "./kaiten-control.js";
+import * as controlView from "./kaiten-control-view.js";
 import {appHeader,settingsNav} from "./navigation.js";
 import {migrateFormCatalog,publicCatalog,adminCatalog,manageCatalog} from "./form-catalog.js";
 import http from "node:http";
@@ -48,6 +52,9 @@ const reliabilityMigration=makeEnrichmentMigration({pool,space:config.spaceId,re
  blocked:()=>incidentRunning||historyAdmin.busy()||diagnostics.status().running||enrichment.busy()||enrichmentMigration.busy()||reliability.busy()});
 let incidentRunning=false;
 const botLogin=makeBotLogin({pool});
+const migrationAdmin=makeMigrationAdmin({pool,
+ busy:()=>incidentRunning||historyAdmin.busy()||enrichment.busy()||reliability.busy()||diagnostics.status().running});
+
 const safeEqual=(a,b)=>{const x=Buffer.from(String(a||"")),y=Buffer.from(String(b||""));return x.length===y.length&&timingSafeEqual(x,y)};
 function send(res,status,value){res.writeHead(status,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"});res.end(JSON.stringify(value))}
 function authorized(req){return safeEqual(req.headers.authorization,"Bearer "+config.adminToken)}
@@ -86,9 +93,10 @@ async function developmentCsv(res){
  const result=await pool.query(`SELECT id,title,board_id,column_id,lane_id,state,archived,owner_id,member_ids,estimate_text,estimate_unit,updated_at
  FROM kaiten_cards WHERE space_id=$1 AND board_id=$2 AND column_id=ANY($3::bigint[]) AND archived IS NOT TRUE
  ORDER BY column_id,updated_at DESC NULLS LAST,id DESC`,[config.spaceId,1620763,ids]);
+ const {tests}=await control.flags(pool,config.spaceId);
  const titles=new Map(columns.map(c=>[String(c.id),c.title]));
  const header=["ID","Название","Доска","Колонка","Статус","Исполнитель ID","Участники ID","Оценка","Единица оценки","Обновлено"];
- const rows=result.rows.map(c=>[c.id,c.title,board.title,titles.get(String(c.column_id))||c.column_id,c.state,c.owner_id,(c.member_ids||[]).join("; "),c.estimate_text,c.estimate_unit,c.updated_at?new Date(c.updated_at).toISOString():""]);
+ const rows=result.rows.filter(c=>!tests.has(String(c.id))).map(c=>[c.id,c.title,board.title,titles.get(String(c.column_id))||c.column_id,c.state,c.owner_id,(c.member_ids||[]).join("; "),c.estimate_text,c.estimate_unit,c.updated_at?new Date(c.updated_at).toISOString():""]);
  const csv="\uFEFF"+[header,...rows].map(row=>row.map(csvCell).join(";")).join("\r\n")+"\r\n";
  res.writeHead(200,{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":"attachment; filename=\"kaiten-development.csv\"","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"});
  res.end(csv);
@@ -117,6 +125,102 @@ const server=http.createServer(async(req,res)=>{
      .replace("<!-- app-navigation-style -->",navigationStyle).replace("<!-- settings-navigation -->",settingsNav("types"));
     // Native POST forms need the same-origin Origin header for the CSRF check.
     res.writeHead(200,{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'","X-Frame-Options":"DENY","X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin"});res.end(content);return
+  }
+  if(["/app/settings/kaiten-data","/app/analytics/card-export","/app/analytics/card-export.csv"].includes(path)){
+    const me=await auth.user(req);
+    const access=historyAccess(me,req.method,sameOrigin(req));
+    if(access!==200){send(res,access,{error:"Нет доступа или недопустимый запрос"});return}
+    const isExport=path.startsWith("/app/analytics/");
+    const params=url.searchParams;
+    const read=action=>control.transaction(pool,false,action);
+    const attachment=(name,content,type)=>{
+     res.writeHead(200,{"Content-Type":type,"Content-Disposition":'attachment; filename="'+name+'"',
+      "Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"});
+     res.end(content);
+    };
+    try {
+     if(req.method==="POST"&&!isExport){
+      const type=req.headers["content-type"]??"";
+      const multipart=type.startsWith("multipart/form-data;");
+      if(!multipart&&!type.startsWith("application/x-www-form-urlencoded")) throw control.invalid("Неподдерживаемый формат");
+      if(Number(req.headers["content-length"])>1100000) throw control.invalid("CSV превышает 1 МБ");
+      const chunks=[];
+      let size=0;
+      for await(const chunk of req) {
+       size+=chunk.length;
+       if(size>1100000) {send(res,413,{error:"CSV превышает 1 МБ"});return}
+       chunks.push(chunk);
+      }
+      const body=Buffer.concat(chunks);
+      let form;
+      if(multipart){
+       try { form=await new Response(body,{headers:{"Content-Type":type}}).formData(); }
+       catch { throw control.invalid("Не удалось прочитать загруженный файл"); }
+       const file=form.get("csv");
+       if(typeof file?.arrayBuffer!=="function"||file.size>1000000||!file.name.toLowerCase().endsWith(".csv")||form.get("action")!=="import") throw control.invalid("Выберите CSV до 1 МБ");
+       try {form.set("csv",new TextDecoder("utf-8",{fatal:true}).decode(await file.arrayBuffer()));}
+       catch {throw control.invalid("Сохраните CSV в кодировке UTF-8");}
+      } else form=new URLSearchParams(body.toString("utf8"));
+      const next=await control.transaction(pool,true,db=>control.controlWrite(db,config,me.telegram_id,form));
+      redirect(res,path+next);return
+     }
+     if(req.method!=="GET"){send(res,405,{error:"Недопустимый метод"});return}
+     if(isExport){
+      const filters=control.filters(params);
+      const data=await read(db=>control.dataset(db,config,filters));
+      if(path.endsWith(".csv")){
+       attachment("kaiten-cards-"+data.at.slice(0,10)+".csv",control.exportCsv(data),"text/csv; charset=utf-8");return
+      }
+      analyticsHtml(res,appShell(me,"analytics",controlView.exportPage(data,filters,escapeHtml,params.toString())));return
+     }
+     let content;
+     if(params.has("compare")){
+      const rows=await control.liveCompare(pool,config,params.get("compare"));
+      content=controlView.comparePage(rows,escapeHtml);
+     } else if(params.has("card")){
+      const data=await read(db=>control.cardDiagnostic(db,config,params.get("card")));
+      if(params.get("format")==="json"){
+       attachment("kaiten-card-"+data.card.id+".json",JSON.stringify(data,null,2),"application/json; charset=utf-8");return
+      }
+      content=controlView.cardPage(data,await control.ready(pool),escapeHtml);
+     } else if(params.has("snapshot")){
+      if(!await control.ready(pool)) throw control.invalid("Требуется миграция 004");
+      const row=await control.controlRecord(pool,"snapshots",config.spaceId,params.get("snapshot"));
+      const format=params.get("format");
+      if(format==="csv"||format==="template"){
+       attachment("kaiten-snapshot-"+row.id+"-"+row.content.at.slice(0,10)+".csv",
+        format==="csv"?control.exportCsv(row.content):control.planCsv(row.content),"text/csv; charset=utf-8");return
+      }
+      if(format==="dictionaries"){
+       attachment("kaiten-snapshot-"+row.id+"-dictionaries.json",JSON.stringify(row.content.dict,null,2),"application/json; charset=utf-8");return
+      }
+      content=controlView.snapshotPage(row,escapeHtml);
+     } else if(params.has("plan")){
+      content=await read(async db=>{
+       if(!await control.ready(db)) throw control.invalid("Требуется миграция 004");
+       const plan=await control.controlRecord(db,"plans",config.spaceId,params.get("plan"));
+       return controlView.planPage(plan,await control.planEvents(db,config.spaceId,plan),(await control.flags(db,config.spaceId)).moves,escapeHtml);
+      });
+     } else {
+      content=await read(async db=>{
+       const ready=await control.ready(db);
+       const [snapshots,plans]=ready?[
+        (await db.query("SELECT id,title,created_at,jsonb_array_length(content->'cards') AS count FROM kaiten_control_snapshots WHERE space_id=$1 ORDER BY id DESC LIMIT 100",[config.spaceId])).rows,
+        (await db.query("SELECT id,approved_at FROM kaiten_control_plans WHERE space_id=$1 ORDER BY id DESC LIMIT 100",[config.spaceId])).rows
+       ]:[[],[]];
+       return controlView.dataPage({ready,snapshots,plans,summary:await control.overview(db,config.spaceId),
+        dict:await control.dictionaries(db,config.spaceId,true),
+        preview:params.has("preview")?await control.dataset(db,config,control.filters(params,false)):null},escapeHtml);
+      });
+     }
+     analyticsHtml(res,settingsPage(me,"integrations",content));return
+    } catch(error) {
+     const status=[400,404].includes(error.status)?error.status:error.code==="40001"?409:503;
+     const message=status===409?"Данные изменились во время операции. Повторите попытку.":
+      status===503?(Number.isInteger(error.status)?"Kaiten вернул HTTP "+error.status:"Данные временно недоступны. Проверьте применённые миграции.") : error.message;
+     html(res,status,settingsPage(me,"integrations",`<main><h1>Диагностика Kaiten</h1><pre style="white-space:pre-wrap">${escapeHtml(message)}</pre><a href="/app/settings/kaiten-data">Вернуться</a></main>`));
+     return
+    }
   }
   if(path==="/app/analytics/kaiten-incident"){
     const me=await auth.user(req);
@@ -188,6 +292,38 @@ const server=http.createServer(async(req,res)=>{
     if(kind==="pause") await reliability.pause();
     else reliability.start(kind).catch(()=>{});
     res.writeHead(303,{Location:"/app/settings/integrations#kaiten-sync","Cache-Control":"no-store"});res.end();return
+  }
+  if(path===migrationPath){
+    const me=await auth.user(req);
+    const access=historyAccess(me,req.method,sameOrigin(req));
+    if(access!==200){send(res,access,{error:"Нет доступа или недопустимый запрос"});return}
+    try {
+     let result;
+     if(req.method==="GET") result={status:await migrationAdmin.status()};
+     else {
+      if(!req.headers["content-type"]?.startsWith("application/x-www-form-urlencoded")){
+       send(res,415,{error:"Недопустимый формат"});return
+      }
+      const form=new URLSearchParams(await collect(req,2048));
+      const version=form.get("version"),hash=form.get("hash");
+      if(!form.get("action")||[...form.keys()].some(key=>!["action","version","hash","token","confirmed"].includes(key))){
+       send(res,400,{error:"Недопустимые параметры"});return
+      }
+      const session=req.headers.cookie;
+      if(form.get("action")==="prepare") result=await migrationAdmin.prepare(me.telegram_id,session,version,hash);
+      else if(form.get("action")==="apply"){
+       await migrationAdmin.apply(me.telegram_id,session,version,hash,form.get("token"),form.get("confirmed")==="yes");
+       redirect(res,migrationPath);return
+      } else {send(res,400,{error:"Неизвестная операция"});return}
+     }
+     analyticsHtml(res,settingsPage(me,"integrations",migrationPage(result,escapeHtml)));
+    } catch(error) {
+     const status=error.publicCode?error.status:503;
+     const message=error.publicCode?error.message:"Не удалось проверить состояние миграций.";
+     const current=await migrationAdmin.status().catch(()=>null);
+     html(res,status,settingsPage(me,"integrations",migrationPage({status:current,message},escapeHtml)));
+    }
+    return
   }
   if(path==="/app/analytics/enrichment-migration"||path==="/app/analytics/kaiten-reliability-migration"){
     const isReliability=path.endsWith("reliability-migration");
@@ -282,7 +418,7 @@ const server=http.createServer(async(req,res)=>{
     const tab=path.endsWith("/diagnostics")?"diagnostics":"integrations";
     const content=tab==="diagnostics"
      ?reliabilityPanel(status,coverage,escapeHtml,"diagnostics")+diagnosticsPanel(diagnostics.status(),escapeHtml)
-     :reliabilityPanel(status,coverage,escapeHtml)+historyAdminPanel(await historyAdmin.status(),escapeHtml)+
+     :'<section class="card"><h2>Управление миграциями</h2><a href="'+migrationPath+'">Проверить схему и доступные миграции</a></section>'+controlView.controlLinks+reliabilityPanel(status,coverage,escapeHtml)+historyAdminPanel(await historyAdmin.status(),escapeHtml)+
       enrichmentAdminPanel(state,escapeHtml)+'<p class="fit-anchor-nav"><a href="/app/analytics/sources#targeted-activity">Результаты проверки активности</a><a href="/app/kaiten">Задачи Kaiten и экспорт CSV</a></p>';
     analyticsHtml(res,settingsPage(me,tab,`<main><h1>${tab==="diagnostics"?"Техническая диагностика":"Интеграции"}</h1>${content}</main>`,
      tab==="integrations"?'<script src="/ui/history-progress.js" defer></script>':""));
@@ -309,7 +445,7 @@ const server=http.createServer(async(req,res)=>{
        const status=await reliability.status();
        const coverage=state.available?await readKaitenCoverage(pool,config.spaceId,status.reference).catch(()=>null):null;
        const activity=state.stages?.activity;
-       additional=reliabilityPanel(status,coverage,escapeHtml,"sources")+
+       additional=controlView.exportLink+reliabilityPanel(status,coverage,escapeHtml,"sources")+
         targetedActivityPanel({report:state.activity,running:state.running==="activity",failed:activity?.state==="failed"},escapeHtml)+
         '<p><a href="/app/settings/integrations#kaiten-enrichment">Управление дополнительными источниками и запуск проверки</a></p>';
       }
