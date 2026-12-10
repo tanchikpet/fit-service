@@ -1,8 +1,8 @@
 import {readFileSync} from "node:fs";
+import {controlSchemaReady} from "./migration-admin.js";
 import {makeEnrichmentApi} from "./enrichment-api.js";
 
 export const BOARDS = ["898832","1591371","1620763"];
-export const TESTS = ["76987130","76997070","77025087"];
 const inFlight = new Set();
 const lastCompare = new Map();
 const processMap = JSON.parse(readFileSync(new URL("./kaiten-process.json",import.meta.url)));
@@ -24,12 +24,9 @@ export async function transaction(pool, write, action) {
  } finally { db.release(); }
 }
 
-export async function ready(db) {
- const {rows:[row]} = await db.query("SELECT to_regclass('kaiten_control_actions') IS NOT NULL AS ok");
- return row.ok;
-}
+export const ready = controlSchemaReady;
 export async function flags(db,space) {
- const tests = new Set(space === 332384 || space === "332384" ? TESTS : []);
+ const tests = new Set();
  const moves = new Set();
  if (await ready(db)) {
   const {rows} = await db.query(`SELECT DISTINCT ON (kind,card_id,event_id) kind,card_id,event_id,enabled

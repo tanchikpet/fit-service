@@ -1,0 +1,900 @@
+{
+ "001": [
+  {
+   "name": "kaiten_history_loads",
+   "kind": "r",
+   "columns": [
+    [
+     "card_id",
+     "bigint",
+     true,
+     "",
+     null
+    ],
+    [
+     "http_status",
+     "integer",
+     false,
+     "",
+     null
+    ],
+    [
+     "last_attempt_at",
+     "timestamp with time zone",
+     true,
+     "",
+     null
+    ],
+    [
+     "last_success_at",
+     "timestamp with time zone",
+     false,
+     "",
+     null
+    ],
+    [
+     "result",
+     "text",
+     true,
+     "",
+     null
+    ],
+    [
+     "space_id",
+     "bigint",
+     true,
+     "",
+     null
+    ]
+   ],
+   "constraints": [
+    "CHECK ((result = ANY (ARRAY['loaded'::text, 'empty'::text, 'forbidden'::text, 'not_found'::text, 'error'::text])))",
+    "PRIMARY KEY (space_id, card_id)"
+   ],
+   "indexes": [
+    [
+     "kaiten_history_loads_pkey",
+     true,
+     true,
+     " USING btree (space_id, card_id)"
+    ]
+   ]
+  },
+  {
+   "name": "kaiten_location_events",
+   "kind": "r",
+   "columns": [
+    [
+     "board_id",
+     "bigint",
+     false,
+     "",
+     null
+    ],
+    [
+     "card_id",
+     "bigint",
+     true,
+     "",
+     null
+    ],
+    [
+     "changed_at",
+     "timestamp with time zone",
+     true,
+     "",
+     null
+    ],
+    [
+     "column_id",
+     "bigint",
+     false,
+     "",
+     null
+    ],
+    [
+     "condition",
+     "integer",
+     false,
+     "",
+     null
+    ],
+    [
+     "event_id",
+     "bigint",
+     true,
+     "",
+     null
+    ],
+    [
+     "lane_id",
+     "bigint",
+     false,
+     "",
+     null
+    ],
+    [
+     "space_id",
+     "bigint",
+     true,
+     "",
+     null
+    ],
+    [
+     "sprint_id",
+     "bigint",
+     false,
+     "",
+     null
+    ],
+    [
+     "subcolumn_id",
+     "bigint",
+     false,
+     "",
+     null
+    ]
+   ],
+   "constraints": [
+    "PRIMARY KEY (space_id, card_id, event_id)"
+   ],
+   "indexes": [
+    [
+     "kaiten_location_events_by_board",
+     false,
+     false,
+     " USING btree (space_id, board_id, card_id, changed_at)"
+    ],
+    [
+     "kaiten_location_events_pkey",
+     true,
+     true,
+     " USING btree (space_id, card_id, event_id)"
+    ]
+   ]
+  }
+ ],
+ "002": [
+  {
+   "name": "kaiten_dictionary_versions",
+   "kind": "r",
+   "columns": [
+    [
+     "entity_id",
+     "text",
+     true,
+     "",
+     null
+    ],
+    [
+     "first_observed_at",
+     "timestamp with time zone",
+     true,
+     "",
+     null
+    ],
+    [
+     "last_observed_at",
+     "timestamp with time zone",
+     true,
+     "",
+     null
+    ],
+    [
+     "replaced_at",
+     "timestamp with time zone",
+     false,
+     "",
+     null
+    ],
+    [
+     "source",
+     "text",
+     true,
+     "",
+     null
+    ],
+    [
+     "space_id",
+     "bigint",
+     true,
+     "",
+     null
+    ],
+    [
+     "value",
+     "jsonb",
+     true,
+     "",
+     null
+    ],
+    [
+     "version_id",
+     "bigint",
+     true,
+     "a",
+     null
+    ]
+   ],
+   "constraints": [
+    "PRIMARY KEY (version_id)"
+   ],
+   "indexes": [
+    [
+     "kaiten_dictionary_current",
+     true,
+     false,
+     " USING btree (space_id, source, entity_id) WHERE (replaced_at IS NULL)"
+    ],
+    [
+     "kaiten_dictionary_versions_pkey",
+     true,
+     true,
+     " USING btree (version_id)"
+    ]
+   ]
+  },
+  {
+   "name": "kaiten_enrichment_sources",
+   "kind": "r",
+   "columns": [
+    [
+     "http_status",
+     "integer",
+     false,
+     "",
+     null
+    ],
+    [
+     "last_attempt_at",
+     "timestamp with time zone",
+     true,
+     "",
+     null
+    ],
+    [
+     "last_success_at",
+     "timestamp with time zone",
+     false,
+     "",
+     null
+    ],
+    [
+     "payload",
+     "jsonb",
+     false,
+     "",
+     null
+    ],
+    [
+     "result",
+     "text",
+     true,
+     "",
+     null
+    ],
+    [
+     "source",
+     "text",
+     true,
+     "",
+     null
+    ],
+    [
+     "source_version",
+     "text",
+     false,
+     "",
+     null
+    ],
+    [
+     "space_id",
+     "bigint",
+     true,
+     "",
+     null
+    ],
+    [
+     "subject",
+     "text",
+     true,
+     "",
+     null
+    ]
+   ],
+   "constraints": [
+    "CHECK ((result = ANY (ARRAY['ok'::text, 'empty'::text, 'forbidden'::text, 'not_found'::text, 'error'::text])))",
+    "PRIMARY KEY (space_id, subject, source)"
+   ],
+   "indexes": [
+    [
+     "kaiten_enrichment_sources_pkey",
+     true,
+     true,
+     " USING btree (space_id, subject, source)"
+    ]
+   ]
+  },
+  {
+   "name": "kaiten_enrichment_workflow",
+   "kind": "r",
+   "columns": [
+    [
+     "space_id",
+     "bigint",
+     true,
+     "",
+     null
+    ],
+    [
+     "state",
+     "jsonb",
+     true,
+     "",
+     "'{}'::jsonb"
+    ]
+   ],
+   "constraints": [
+    "PRIMARY KEY (space_id)"
+   ],
+   "indexes": [
+    [
+     "kaiten_enrichment_workflow_pkey",
+     true,
+     true,
+     " USING btree (space_id)"
+    ]
+   ]
+  }
+ ],
+ "003": [
+  {
+   "name": "kaiten_observed_changes",
+   "kind": "r",
+   "columns": [
+    [
+     "card_id",
+     "bigint",
+     true,
+     "",
+     null
+    ],
+    [
+     "event_at",
+     "timestamp with time zone",
+     false,
+     "",
+     null
+    ],
+    [
+     "id",
+     "bigint",
+     true,
+     "a",
+     null
+    ],
+    [
+     "new_values",
+     "jsonb",
+     true,
+     "",
+     null
+    ],
+    [
+     "observed_at",
+     "timestamp with time zone",
+     true,
+     "",
+     "clock_timestamp()"
+    ],
+    [
+     "old_values",
+     "jsonb",
+     true,
+     "",
+     null
+    ],
+    [
+     "space_id",
+     "bigint",
+     true,
+     "",
+     null
+    ]
+   ],
+   "constraints": [
+    "PRIMARY KEY (id)"
+   ],
+   "indexes": [
+    [
+     "kaiten_observed_changes_pkey",
+     true,
+     true,
+     " USING btree (id)"
+    ]
+   ]
+  },
+  {
+   "name": "kaiten_observed_snapshots",
+   "kind": "r",
+   "columns": [
+    [
+     "card_id",
+     "bigint",
+     true,
+     "",
+     null
+    ],
+    [
+     "space_id",
+     "bigint",
+     true,
+     "",
+     null
+    ],
+    [
+     "value",
+     "jsonb",
+     true,
+     "",
+     null
+    ]
+   ],
+   "constraints": [
+    "PRIMARY KEY (space_id, card_id)"
+   ],
+   "indexes": [
+    [
+     "kaiten_observed_snapshots_pkey",
+     true,
+     true,
+     " USING btree (space_id, card_id)"
+    ]
+   ]
+  },
+  {
+   "name": "kaiten_reliability_runs",
+   "kind": "r",
+   "columns": [
+    [
+     "batches",
+     "integer",
+     true,
+     "",
+     "0"
+    ],
+    [
+     "database_after",
+     "bigint",
+     false,
+     "",
+     null
+    ],
+    [
+     "database_before",
+     "bigint",
+     true,
+     "",
+     null
+    ],
+    [
+     "finished_at",
+     "timestamp with time zone",
+     false,
+     "",
+     null
+    ],
+    [
+     "kind",
+     "text",
+     true,
+     "",
+     null
+    ],
+    [
+     "last_success_at",
+     "timestamp with time zone",
+     false,
+     "",
+     null
+    ],
+    [
+     "outcome",
+     "jsonb",
+     true,
+     "",
+     "'{}'::jsonb"
+    ],
+    [
+     "phase",
+     "integer",
+     true,
+     "",
+     "0"
+    ],
+    [
+     "requests",
+     "integer",
+     true,
+     "",
+     "0"
+    ],
+    [
+     "slot",
+     "date",
+     false,
+     "",
+     null
+    ],
+    [
+     "space_id",
+     "bigint",
+     true,
+     "",
+     null
+    ],
+    [
+     "started_at",
+     "timestamp with time zone",
+     true,
+     "",
+     null
+    ]
+   ],
+   "constraints": [
+    "CHECK ((kind = ANY (ARRAY['daily'::text, 'urgent'::text, 'manual'::text, 'checklists'::text, 'authors'::text])))",
+    "PRIMARY KEY (space_id, kind)"
+   ],
+   "indexes": [
+    [
+     "kaiten_reliability_runs_pkey",
+     true,
+     true,
+     " USING btree (space_id, kind)"
+    ]
+   ]
+  }
+ ],
+ "004": [
+  {
+   "name": "kaiten_control_actions",
+   "kind": "r",
+   "columns": [
+    [
+     "actor",
+     "text",
+     true,
+     "",
+     null
+    ],
+    [
+     "card_id",
+     "bigint",
+     true,
+     "",
+     null
+    ],
+    [
+     "created_at",
+     "timestamp with time zone",
+     true,
+     "",
+     "transaction_timestamp()"
+    ],
+    [
+     "enabled",
+     "boolean",
+     true,
+     "",
+     null
+    ],
+    [
+     "event_id",
+     "bigint",
+     false,
+     "",
+     null
+    ],
+    [
+     "id",
+     "bigint",
+     true,
+     "a",
+     null
+    ],
+    [
+     "kind",
+     "text",
+     true,
+     "",
+     null
+    ],
+    [
+     "plan_id",
+     "bigint",
+     false,
+     "",
+     null
+    ],
+    [
+     "space_id",
+     "bigint",
+     true,
+     "",
+     null
+    ]
+   ],
+   "constraints": [
+    "CHECK ((((kind = 'test'::text) AND (event_id IS NULL) AND (plan_id IS NULL)) OR ((kind = 'move'::text) AND (event_id IS NOT NULL) AND (plan_id IS NOT NULL))))",
+    "CHECK ((kind = ANY (ARRAY['test'::text, 'move'::text])))",
+    "FOREIGN KEY (space_id, plan_id) REFERENCES kaiten_control_plans(space_id, id)",
+    "PRIMARY KEY (id)"
+   ],
+   "indexes": [
+    [
+     "kaiten_control_actions_lookup",
+     false,
+     false,
+     " USING btree (space_id, kind, card_id, event_id, id DESC)"
+    ],
+    [
+     "kaiten_control_actions_pkey",
+     true,
+     true,
+     " USING btree (id)"
+    ]
+   ]
+  },
+  {
+   "name": "kaiten_control_plans",
+   "kind": "r",
+   "columns": [
+    [
+     "actor",
+     "text",
+     true,
+     "",
+     null
+    ],
+    [
+     "approved_at",
+     "timestamp with time zone",
+     false,
+     "",
+     null
+    ],
+    [
+     "created_at",
+     "timestamp with time zone",
+     true,
+     "",
+     "transaction_timestamp()"
+    ],
+    [
+     "ends_at",
+     "timestamp with time zone",
+     true,
+     "",
+     null
+    ],
+    [
+     "entries",
+     "jsonb",
+     true,
+     "",
+     null
+    ],
+    [
+     "id",
+     "bigint",
+     true,
+     "a",
+     null
+    ],
+    [
+     "snapshot_id",
+     "bigint",
+     true,
+     "",
+     null
+    ],
+    [
+     "space_id",
+     "bigint",
+     true,
+     "",
+     null
+    ],
+    [
+     "starts_at",
+     "timestamp with time zone",
+     true,
+     "",
+     null
+    ]
+   ],
+   "constraints": [
+    "CHECK ((ends_at > starts_at))",
+    "FOREIGN KEY (space_id, snapshot_id) REFERENCES kaiten_control_snapshots(space_id, id)",
+    "PRIMARY KEY (id)",
+    "UNIQUE (space_id, id)"
+   ],
+   "indexes": [
+    [
+     "kaiten_control_plans_pkey",
+     true,
+     true,
+     " USING btree (id)"
+    ],
+    [
+     "kaiten_control_plans_space_id_id_key",
+     true,
+     false,
+     " USING btree (space_id, id)"
+    ]
+   ]
+  },
+  {
+   "name": "kaiten_control_snapshots",
+   "kind": "r",
+   "columns": [
+    [
+     "actor",
+     "text",
+     true,
+     "",
+     null
+    ],
+    [
+     "comment",
+     "text",
+     true,
+     "",
+     null
+    ],
+    [
+     "content",
+     "jsonb",
+     true,
+     "",
+     null
+    ],
+    [
+     "created_at",
+     "timestamp with time zone",
+     true,
+     "",
+     "transaction_timestamp()"
+    ],
+    [
+     "id",
+     "bigint",
+     true,
+     "a",
+     null
+    ],
+    [
+     "reason",
+     "text",
+     true,
+     "",
+     null
+    ],
+    [
+     "space_id",
+     "bigint",
+     true,
+     "",
+     null
+    ],
+    [
+     "title",
+     "text",
+     true,
+     "",
+     null
+    ]
+   ],
+   "constraints": [
+    "PRIMARY KEY (id)",
+    "UNIQUE (space_id, id)"
+   ],
+   "indexes": [
+    [
+     "kaiten_control_snapshots_pkey",
+     true,
+     true,
+     " USING btree (id)"
+    ],
+    [
+     "kaiten_control_snapshots_space_id_id_key",
+     true,
+     false,
+     " USING btree (space_id, id)"
+    ]
+   ]
+  }
+ ],
+ "journal": [
+  {
+   "name": "fit_migration_attempts",
+   "kind": "r",
+   "columns": [
+    [
+     "actor",
+     "text",
+     true,
+     "",
+     null
+    ],
+    [
+     "error_code",
+     "text",
+     false,
+     "",
+     null
+    ],
+    [
+     "finished_at",
+     "timestamp with time zone",
+     false,
+     "",
+     null
+    ],
+    [
+     "hash",
+     "text",
+     true,
+     "",
+     null
+    ],
+    [
+     "id",
+     "bigint",
+     true,
+     "a",
+     null
+    ],
+    [
+     "started_at",
+     "timestamp with time zone",
+     true,
+     "",
+     "clock_timestamp()"
+    ],
+    [
+     "state",
+     "text",
+     true,
+     "",
+     null
+    ],
+    [
+     "version",
+     "text",
+     true,
+     "",
+     null
+    ]
+   ],
+   "constraints": [
+    "CHECK ((state = ANY (ARRAY['started'::text, 'applied'::text, 'failed'::text, 'interrupted'::text])))",
+    "PRIMARY KEY (id)"
+   ],
+   "indexes": [
+    [
+     "fit_migration_applied_version",
+     true,
+     false,
+     " USING btree (version) WHERE (state = 'applied'::text)"
+    ],
+    [
+     "fit_migration_attempts_pkey",
+     true,
+     true,
+     " USING btree (id)"
+    ]
+   ]
+  }
+ ]
+}

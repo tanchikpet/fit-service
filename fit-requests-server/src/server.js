@@ -1,3 +1,5 @@
+import {makeMigrationAdmin} from "./migration-admin.js";
+import {migrationPage,migrationPath} from "./migration-admin-view.js";
 import * as control from "./kaiten-control.js";
 import * as controlView from "./kaiten-control-view.js";
 import {appHeader,settingsNav} from "./navigation.js";
@@ -50,6 +52,9 @@ const reliabilityMigration=makeEnrichmentMigration({pool,space:config.spaceId,re
  blocked:()=>incidentRunning||historyAdmin.busy()||diagnostics.status().running||enrichment.busy()||enrichmentMigration.busy()||reliability.busy()});
 let incidentRunning=false;
 const botLogin=makeBotLogin({pool});
+const migrationAdmin=makeMigrationAdmin({pool,
+ busy:()=>incidentRunning||historyAdmin.busy()||enrichment.busy()||reliability.busy()||diagnostics.status().running});
+
 const safeEqual=(a,b)=>{const x=Buffer.from(String(a||"")),y=Buffer.from(String(b||""));return x.length===y.length&&timingSafeEqual(x,y)};
 function send(res,status,value){res.writeHead(status,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"});res.end(JSON.stringify(value))}
 function authorized(req){return safeEqual(req.headers.authorization,"Bearer "+config.adminToken)}
@@ -288,6 +293,38 @@ const server=http.createServer(async(req,res)=>{
     else reliability.start(kind).catch(()=>{});
     res.writeHead(303,{Location:"/app/settings/integrations#kaiten-sync","Cache-Control":"no-store"});res.end();return
   }
+  if(path===migrationPath){
+    const me=await auth.user(req);
+    const access=historyAccess(me,req.method,sameOrigin(req));
+    if(access!==200){send(res,access,{error:"Нет доступа или недопустимый запрос"});return}
+    try {
+     let result;
+     if(req.method==="GET") result={status:await migrationAdmin.status()};
+     else {
+      if(!req.headers["content-type"]?.startsWith("application/x-www-form-urlencoded")){
+       send(res,415,{error:"Недопустимый формат"});return
+      }
+      const form=new URLSearchParams(await collect(req,2048));
+      const version=form.get("version"),hash=form.get("hash");
+      if(!form.get("action")||[...form.keys()].some(key=>!["action","version","hash","token","confirmed"].includes(key))){
+       send(res,400,{error:"Недопустимые параметры"});return
+      }
+      const session=req.headers.cookie;
+      if(form.get("action")==="prepare") result=await migrationAdmin.prepare(me.telegram_id,session,version,hash);
+      else if(form.get("action")==="apply"){
+       await migrationAdmin.apply(me.telegram_id,session,version,hash,form.get("token"),form.get("confirmed")==="yes");
+       redirect(res,migrationPath);return
+      } else {send(res,400,{error:"Неизвестная операция"});return}
+     }
+     analyticsHtml(res,settingsPage(me,"integrations",migrationPage(result,escapeHtml)));
+    } catch(error) {
+     const status=error.publicCode?error.status:503;
+     const message=error.publicCode?error.message:"Не удалось проверить состояние миграций.";
+     const current=await migrationAdmin.status().catch(()=>null);
+     html(res,status,settingsPage(me,"integrations",migrationPage({status:current,message},escapeHtml)));
+    }
+    return
+  }
   if(path==="/app/analytics/enrichment-migration"||path==="/app/analytics/kaiten-reliability-migration"){
     const isReliability=path.endsWith("reliability-migration");
     const migration=isReliability?reliabilityMigration:enrichmentMigration;
@@ -381,7 +418,7 @@ const server=http.createServer(async(req,res)=>{
     const tab=path.endsWith("/diagnostics")?"diagnostics":"integrations";
     const content=tab==="diagnostics"
      ?reliabilityPanel(status,coverage,escapeHtml,"diagnostics")+diagnosticsPanel(diagnostics.status(),escapeHtml)
-     :controlView.controlLinks+reliabilityPanel(status,coverage,escapeHtml)+historyAdminPanel(await historyAdmin.status(),escapeHtml)+
+     :'<section class="card"><h2>Управление миграциями</h2><a href="'+migrationPath+'">Проверить схему и доступные миграции</a></section>'+controlView.controlLinks+reliabilityPanel(status,coverage,escapeHtml)+historyAdminPanel(await historyAdmin.status(),escapeHtml)+
       enrichmentAdminPanel(state,escapeHtml)+'<p class="fit-anchor-nav"><a href="/app/analytics/sources#targeted-activity">Результаты проверки активности</a><a href="/app/kaiten">Задачи Kaiten и экспорт CSV</a></p>';
     analyticsHtml(res,settingsPage(me,tab,`<main><h1>${tab==="diagnostics"?"Техническая диагностика":"Интеграции"}</h1>${content}</main>`,
      tab==="integrations"?'<script src="/ui/history-progress.js" defer></script>':""));
