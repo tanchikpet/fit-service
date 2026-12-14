@@ -1,3 +1,4 @@
+import {freshnessContext,withFreshness} from "./card-freshness.js";
 import {flags} from "./kaiten-control.js";
 import {readFileSync} from "node:fs";
 import {kaitenTimestamp} from "./kaiten.js";
@@ -19,6 +20,7 @@ export const methodology = [
  "Положительные значения отражают известные записи и могут быть неполными. После ошибки учитываются ранее полученные события. Ноль относится только к доступным данным. «Нет данных» обозначает недоступный показатель.",
  "Период ограничивает события создания и поступления. Состав отражает последние сохранённые состояния, которые могли быть обновлены в разное время.",
  "Месяцы и время отображаются по Новосибирску. Для сопоставления годов выбирайте одинаковые завершённые месяцы.",
+ "Для текущего состава отдельно показаны неподтверждённые карточки и карточки вне отслеживаемых досок. Исторические показатели рассчитываются по сохранённым карточкам и событиям.",
  "Технический охват включает тестовые карточки. Рабочие показатели исключают их по сохранённой отметке.",
  "Подтверждённые административные входы не учитываются как поступления. Остальные массовые переносы входят в поступления. Выполнение, производительность и соблюдение сроков требуют подтверждённых бизнес-правил и исторических соответствий."
 ];
@@ -103,12 +105,18 @@ export function buildReport({spaceId, cards, events, syncAt, syncFailed = false,
    const month = localMonth(card.created);
    created.set(month,(created.get(month) || 0)+1);
   }
-  const condition = card.condition;
-  const stage = stageAt(spaceId,card.board_id,card.column_id,card.synced_at);
-  const status = card.archived || condition === "2" ? "Архив" :
-   condition === "3" ? "Удалена по состоянию Kaiten" : stage ||
-    (card.column_id ? "Неподтверждённая колонка" : "Колонка неизвестна");
-  const fields = {board:card.board_id,column:card.column_id,status,state:card.state,condition};
+ }
+ const currentStatusCards=working.map(card=>({...card,...card.currentPlace})).filter(card=>!board||board===card.board_id);
+ const freshnessLabels={unconfirmed:"Актуальность не подтверждена",forbidden:"Карточка недоступна",
+  not_found:"Карточка не найдена",error:"Ошибка проверки",outside:"Вне отслеживаемых досок",deleted:"Удалена по состоянию Kaiten"};
+ for (const card of currentStatusCards) {
+  const condition = String(card.condition??"");
+  const stage = stageAt(spaceId,card.board_id,card.column_id,card.position_at??card.synced_at);
+  const status = freshnessLabels[card.freshness?.status] ??
+   (card.archived || condition === "2" ? "Архив" :
+    condition === "3" ? "Удалена по состоянию Kaiten" : stage ||
+     (card.column_id ? "Неподтверждённая колонка" : "Колонка неизвестна"));
+  const fields = {board:card.board_id,column:card.column_id,status,state:card.state,condition:card.condition};
   increment(statuses,JSON.stringify(fields),fields);
  }
  const first = new Map();
@@ -155,13 +163,14 @@ export async function readReport(pool,spaceId,filters,now) {
   await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
   const {rows: [sync]} = await client.query(
    "SELECT last_success_at,last_error FROM kaiten_sync_state WHERE space_id=$1",[spaceId]);
-  const {rows} = await client.query(`SELECT c.id,c.board_id,c.column_id,c.archived,c.state,c.synced_at,c.updated_at,
+  const {rows} = await client.query(`SELECT c.id,c.board_id,c.column_id,c.lane_id,c.archived,c.state,c.synced_at,c.updated_at,
     c.data->>'created' AS created,c.data->>'condition' AS condition,
     c.data->'parents_count' AS parents_count, c.data->'parents_ids' AS parents_ids,
     c.data ? 'parents_ids' AS has_parents_ids,h.last_attempt_at,h.last_success_at,h.result
     FROM kaiten_cards c LEFT JOIN kaiten_history_loads h ON h.space_id=c.space_id AND h.card_id=c.id
     WHERE c.space_id=$1 ORDER BY c.id`,[spaceId]);
   const {tests,moves} = await flags(client,spaceId);
+  const freshness=await freshnessContext(client,spaceId);
   const {rows: events} = await client.query(`SELECT card_id,event_id,board_id,column_id,changed_at
     FROM kaiten_location_events WHERE space_id=$1 ORDER BY card_id,changed_at,event_id`,[spaceId]);
   const previous = new Map();
@@ -172,7 +181,7 @@ export async function readReport(pool,spaceId,filters,now) {
    previous.set(event.card_id,event);
   }
   await client.query("COMMIT");
-  const cards = rows.map(card => ({...card,test:tests.has(String(card.id)),created:kaitenTimestamp(card.created),parent:parentStatus(
+  const cards = rows.map(card => ({...withFreshness(card,freshness),test:tests.has(String(card.id)),created:kaitenTimestamp(card.created),parent:parentStatus(
    card.has_parents_ids ? card : {parents_count:card.parents_count}
   )}));
   return buildReport({spaceId,cards,events,syncAt:sync?.last_success_at ?? null,

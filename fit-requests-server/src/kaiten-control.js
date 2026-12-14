@@ -1,8 +1,9 @@
+import {BOARDS,freshnessContext,withFreshness,exportable} from "./card-freshness.js";
 import {readFileSync} from "node:fs";
 import {controlSchemaReady} from "./migration-admin.js";
 import {makeEnrichmentApi} from "./enrichment-api.js";
 
-export const BOARDS = ["898832","1591371","1620763"];
+export {BOARDS};
 const inFlight = new Set();
 const lastCompare = new Map();
 const processMap = JSON.parse(readFileSync(new URL("./kaiten-process.json",import.meta.url)));
@@ -67,7 +68,7 @@ export function filters(params, defaults=true) {
  if(!out.board.length) out.board=BOARDS;
  out.archive=params.get("archive")==="1";
  out.test=params.get("test")==="1";
- if (!defaults) {out.archive=true;out.test=true;}
+ if (!defaults) {out.archive=true;out.test=true;out.includeUnconfirmed=true;}
  return out;
 }
 function cardValue(card,sources,dict,test,base) {
@@ -96,7 +97,7 @@ function cardValue(card,sources,dict,test,base) {
  const tags=captured("tags",d.tag_ids??d.tags);
  const properties=d.properties||payload("detail")?.properties?{...d.properties,...payload("detail")?.properties}:null;
  const rr=properties?.id_428033??properties?.["428033"];
- const sub=d.subcolumn_id??null;
+ const sub=card.currentPlace?card.subcolumn_id:d.subcolumn_id??null;
  const states=Object.fromEntries(["detail","members","tags","children","links","blockers","comments","checklists"]
   .map(source=>[source,sourceState(sources[source],card.updated_at)]));
  return {
@@ -113,7 +114,7 @@ function cardValue(card,sources,dict,test,base) {
   children:captured("children",d.children_ids),relations:d.related_card_ids??(Array.isArray(d.related_cards)?d.related_cards.map(r=>r?.id??r):null),external_links:payload("links")??null,
   blocked:blocked??(consistentCount===null?null:consistentCount>0),
   active_blockers:blocked===false?0:consistentCount,
-  blockers:blocked===false?[]:blockerListCurrent?active:null,all_blockers:blockers??null,synced_at:card.synced_at,history:card.history??null,sources:states
+  blockers:blocked===false?[]:blockerListCurrent?active:null,all_blockers:blockers??null,synced_at:card.synced_at,history:card.history??null,sources:states,freshness:card.freshness
  };
 }
 export function snapshotCoverage(cards) {
@@ -129,14 +130,30 @@ export async function dataset(db,config,f,cardId=null) {
  const space=config.spaceId;
  const dict=await dictionaries(db,space);
  const {tests}=await flags(db,space);
+ const freshness=await freshnessContext(db,space);
  const {rows}=await db.query(`SELECT c.*,to_jsonb(h) AS history FROM kaiten_cards c
  LEFT JOIN kaiten_history_loads h ON h.space_id=c.space_id AND h.card_id=c.id
- WHERE c.space_id=$1 AND ($2::bigint IS NOT NULL AND c.id=$2 OR $2::bigint IS NULL AND c.board_id=ANY($3::bigint[]))
- ORDER BY c.id LIMIT 10001`,[space,cardId,f.board]);
+ WHERE c.space_id=$1 AND ($2::bigint IS NULL OR c.id=$2)
+ ORDER BY c.id LIMIT 10001`,[space,cardId]);
  if(rows.length>10000) throw invalid("Слишком много карточек. Уточните фильтр.");
- const selected=rows.filter(c=>cardId||((f.archive||!c.archived)&&(f.test||!tests.has(String(c.id)))&&
+ const workingExport=!cardId&&!f.includeUnconfirmed;
+ const matching=rows.map(row=>{
+  const c=withFreshness(row,freshness);
+  // A card outside the monitored boards is shown under its last stored location for exclusion counts.
+  const outside=workingExport&&c.freshness?.status==="outside";
+  return {...c,...c.currentPlace,...(outside?{board_id:row.board_id,column_id:row.column_id,lane_id:row.lane_id}:{})};
+ }).filter(c=>cardId||(f.board.includes(String(c.board_id))&&
+  (f.archive||!c.archived)&&(f.test||!tests.has(String(c.id)))&&
   [["column",c.column_id],["lane",c.lane_id],["type",c.data?.type_id],["owner",c.owner_id]]
   .every(([key,id])=>!f[key].length||f[key].includes(String(id)))));
+ const excludedByReason={};
+ const selected=workingExport?matching.filter(card=>{
+  if(exportable(card)) return true;
+  const reason=card.freshness.status;
+  excludedByReason[reason]=(excludedByReason[reason]??0)+1;
+  return false;
+ }):matching;
+ const exportSummary=workingExport?{matching:matching.length,available:selected.length,excludedByReason}:undefined;
  const {rows:extras}=await db.query(`SELECT source,subject,result,http_status,last_success_at,last_attempt_at,source_version,
  CASE WHEN source NOT IN ('comments','checklists') THEN payload END AS payload
  FROM kaiten_enrichment_sources WHERE space_id=$1 AND subject=ANY($2::text[])`,
@@ -148,7 +165,7 @@ export async function dataset(db,config,f,cardId=null) {
  const structure=dict.filter(r=>r.source==="boards"?f.board.includes(r.entity_id):
   /^(columns|lanes|subcolumns):/.test(r.source) && (f.board.includes(r.source.split(":")[1]) ||
    dict.some(c=>f.board.includes(c.source.split(":")[1])&&c.source.startsWith("columns:")&&r.source==="subcolumns:"+c.entity_id)));
- return {version:1,at:new Date().toISOString(),structure,timeZone:"Asia/Novosibirsk",boards:f.board,cards,dict,sync,coverage:snapshotCoverage(cards)};
+ return {version:1,at:new Date().toISOString(),structure,timeZone:"Asia/Novosibirsk",boards:f.board,cards,dict,sync,coverage:snapshotCoverage(cards),...(exportSummary?{exportSummary}:{})};
 }
 
 export async function cardDiagnostic(db,config,id) {

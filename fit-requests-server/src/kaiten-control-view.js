@@ -1,3 +1,4 @@
+import {freshnessPath} from "./card-freshness-view.js";
 import {analyticsNav} from "./navigation.js";
 import {BOARDS,candidates,snapshotCoverage} from "./kaiten-control.js";
 const path="/app/settings/kaiten-data";
@@ -19,6 +20,13 @@ function boardChecks(dictionary,selection=BOARDS,e) {
  return BOARDS.map(id=>`<label><input type="checkbox" name="board" value="${id}" ${selection.includes(id)?"checked":""}> ${e(dictionary.find(row=>row.source==="boards"&&row.entity_id===id&&!row.replaced_at)?.value.title??names[id])}</label>`).join(" ");
 }
 export function exportPage(data,f,e,search) {
+ const {matching,available,excludedByReason}=data.exportSummary;
+ const excluded=matching-available;
+ const reasons={
+  unconfirmed:"Актуальность не подтверждена",forbidden:"Нет доступа",not_found:"Карточка не найдена",
+  error:"Ошибка проверки",outside:"Вне отслеживаемых досок",deleted:"Удаление подтверждено Kaiten"
+ };
+ const number=value=>value.toLocaleString("ru-RU");
  const dict=data.dict;
  const boardTitle=id=>dict.find(r=>r.source==="boards"&&r.entity_id===id)?.value.title??names[id];
  const option=(key,r,fallback)=>`<label class="export-option" data-export-option>
@@ -69,7 +77,16 @@ export function exportPage(data,f,e,search) {
   <section class="card" aria-labelledby="card-export-result">
    <h2 id="card-export-result">Результат</h2>
    <div data-export-result>
-    <p>Карточек по применённым фильтрам · <strong>${data.cards.length.toLocaleString("ru-RU")}</strong></p>
+    <p>Карточек по фильтрам до исключения · <strong>${number(matching)}</strong></p>
+    <p>Доступно для скачивания · <strong>${number(available)}</strong></p>
+    ${excluded?`<details open>
+     <summary>Исключено из рабочей выгрузки · <strong>${number(excluded)}</strong></summary>
+     <ul>${Object.entries(reasons).filter(([key])=>excludedByReason[key]>0)
+      .map(([key,label])=>`<li>${label} · ${number(excludedByReason[key])}</li>`).join("")}</ul>
+     <p>Исключение из рабочей выгрузки не означает выполнение, архивирование или удаление карточки из базы.</p>
+     ${excludedByReason.outside?`<p>Карточки вне отслеживаемых досок учтены по последнему сохранённому расположению.</p>`:""}
+    </details>`:""}
+    <p><a href="${freshnessPath}">Актуальность карточек в технической диагностике</a></p>
     <p>Последняя успешная синхронизация · ${e(when(data.sync?.last_success_at))}</p>
    </div>
    <p role="status" data-export-dirty hidden>Фильтры изменены. Примените их, чтобы обновить результат и скачать CSV.</p>
