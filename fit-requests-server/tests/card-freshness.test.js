@@ -4,7 +4,8 @@ import {readFile} from "node:fs/promises";
 import pg from "pg";
 import {setupDb} from "../src/db.js";
 import {checkCardBatch,REFERENCE_CARDS,readFreshnessReport,withFreshness} from "../src/card-freshness.js";
-import {dataset,filters,controlWrite,transaction,controlRecord} from "../src/kaiten-control.js";
+import {dataset,filters,controlWrite,transaction,controlRecord,exportCsv,parseCsv} from "../src/kaiten-control.js";
+import {exportPage} from "../src/kaiten-control-view.js";
 import {readReport} from "../src/analytics.js";
 
 const dbUrl=process.env.KAITEN_CONTROL_TEST_DATABASE_URL;
@@ -83,6 +84,23 @@ test("addressed freshness checks update current views and keep historical data a
   assert.deepEqual(REFERENCE_CARDS.map(id=>after.cards.find(c=>c.id===id).freshness.status),expected);
   const working=await dataset(pool,config,filters(new URLSearchParams()));
   assert.deepEqual(working.cards.map(c=>[c.id,c.lane_id]),[[REFERENCE_CARDS[0],"1114289"]]);
+  assert.deepEqual(working.exportSummary,{matching:8,available:1,excludedByReason:{
+   outside:1,forbidden:1,not_found:1,error:1,deleted:1,unconfirmed:2
+  }});
+  assert.equal(working.exportSummary.matching,
+   working.exportSummary.available+Object.values(working.exportSummary.excludedByReason).reduce((a,b)=>a+b,0));
+  assert.equal(parseCsv(exportCsv(working).slice(1)).length-1,working.exportSummary.available);
+  const oldLane=filters(new URLSearchParams("board=898832&lane=2069494"));
+  assert.deepEqual((await dataset(pool,config,oldLane)).exportSummary,{matching:6,available:0,excludedByReason:{
+   outside:1,forbidden:1,not_found:1,error:1,unconfirmed:2
+  }});
+  const noExclusions=filters(new URLSearchParams("board=1591371"));
+  const empty=await dataset(pool,config,noExclusions);
+  assert.deepEqual(empty.exportSummary,{matching:0,available:0,excludedByReason:{}});
+  assert.doesNotMatch(exportPage(empty,noExclusions,String,""),/Исключено из рабочей выгрузки/);
+  const markup=exportPage(working,filters(new URLSearchParams()),String,"");
+  assert.match(markup,/Доступно для скачивания · <strong>1/);
+  assert.match(markup,/kaiten-freshness/);
   const historyAfter=await readReport(pool,config.spaceId,historyParams,asOf);
   assert.deepEqual(historyAfter.months,historyBefore.months);
   assert.equal(historyAfter.statuses.find(s=>s.status==="Карточка не найдена")?.count,1);

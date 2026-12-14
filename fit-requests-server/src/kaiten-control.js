@@ -136,13 +136,24 @@ export async function dataset(db,config,f,cardId=null) {
  WHERE c.space_id=$1 AND ($2::bigint IS NULL OR c.id=$2)
  ORDER BY c.id LIMIT 10001`,[space,cardId]);
  if(rows.length>10000) throw invalid("Слишком много карточек. Уточните фильтр.");
- const selected=rows.map(row=>{
+ const workingExport=!cardId&&!f.includeUnconfirmed;
+ const matching=rows.map(row=>{
   const c=withFreshness(row,freshness);
-  return {...c,...c.currentPlace};
- }).filter(c=>cardId||(f.board.includes(String(c.board_id))&&(f.includeUnconfirmed||exportable(c))&&
+  // A card outside the monitored boards is shown under its last stored location for exclusion counts.
+  const outside=workingExport&&c.freshness?.status==="outside";
+  return {...c,...c.currentPlace,...(outside?{board_id:row.board_id,column_id:row.column_id,lane_id:row.lane_id}:{})};
+ }).filter(c=>cardId||(f.board.includes(String(c.board_id))&&
   (f.archive||!c.archived)&&(f.test||!tests.has(String(c.id)))&&
   [["column",c.column_id],["lane",c.lane_id],["type",c.data?.type_id],["owner",c.owner_id]]
   .every(([key,id])=>!f[key].length||f[key].includes(String(id)))));
+ const excludedByReason={};
+ const selected=workingExport?matching.filter(card=>{
+  if(exportable(card)) return true;
+  const reason=card.freshness.status;
+  excludedByReason[reason]=(excludedByReason[reason]??0)+1;
+  return false;
+ }):matching;
+ const exportSummary=workingExport?{matching:matching.length,available:selected.length,excludedByReason}:undefined;
  const {rows:extras}=await db.query(`SELECT source,subject,result,http_status,last_success_at,last_attempt_at,source_version,
  CASE WHEN source NOT IN ('comments','checklists') THEN payload END AS payload
  FROM kaiten_enrichment_sources WHERE space_id=$1 AND subject=ANY($2::text[])`,
@@ -154,7 +165,7 @@ export async function dataset(db,config,f,cardId=null) {
  const structure=dict.filter(r=>r.source==="boards"?f.board.includes(r.entity_id):
   /^(columns|lanes|subcolumns):/.test(r.source) && (f.board.includes(r.source.split(":")[1]) ||
    dict.some(c=>f.board.includes(c.source.split(":")[1])&&c.source.startsWith("columns:")&&r.source==="subcolumns:"+c.entity_id)));
- return {version:1,at:new Date().toISOString(),structure,timeZone:"Asia/Novosibirsk",boards:f.board,cards,dict,sync,coverage:snapshotCoverage(cards)};
+ return {version:1,at:new Date().toISOString(),structure,timeZone:"Asia/Novosibirsk",boards:f.board,cards,dict,sync,coverage:snapshotCoverage(cards),...(exportSummary?{exportSummary}:{})};
 }
 
 export async function cardDiagnostic(db,config,id) {
