@@ -171,7 +171,8 @@ const server=http.createServer(async(req,res)=>{
       if(path.endsWith(".csv")){
        attachment("kaiten-cards-"+data.at.slice(0,10)+".csv",control.exportCsv(data),"text/csv; charset=utf-8");return
       }
-      analyticsHtml(res,appShell(me,"analytics",controlView.exportPage(data,filters,escapeHtml,params.toString())));return
+      analyticsHtml(res,appShell(me,"analytics",controlView.exportPage(data,filters,escapeHtml,params.toString()),
+       '<script src="/ui/card-export.js" defer></script>'));return
      }
      let content;
      if(params.has("compare")){
@@ -468,7 +469,7 @@ const server=http.createServer(async(req,res)=>{
     html(res,200,await dashboard(me));return
   }
   if(path.startsWith("/ui/")&&req.method==="GET"){
-    const asset=path.slice(4),mime={"navigation-menu.js":"application/javascript; charset=utf-8","navigation.css":"text/css; charset=utf-8","navigation-legacy.js":"application/javascript; charset=utf-8","history-progress.js":"application/javascript; charset=utf-8","form-admin.js":"application/javascript; charset=utf-8","form-schema.js":"application/javascript; charset=utf-8","form-render.js":"application/javascript; charset=utf-8","form-admin.css":"text/css; charset=utf-8","registry.js":"application/javascript; charset=utf-8","registry.css":"text/css; charset=utf-8","app.js":"application/javascript; charset=utf-8","intake.js":"application/javascript; charset=utf-8","request-fields.js":"application/javascript; charset=utf-8","server-bridge.js":"application/javascript; charset=utf-8","style.css":"text/css; charset=utf-8","intake.css":"text/css; charset=utf-8","favicon.svg":"image/svg+xml","brand-dark.svg":"image/svg+xml","brand-light.svg":"image/svg+xml"}[asset];
+    const asset=path.slice(4),mime={"card-export.js":"application/javascript; charset=utf-8","navigation-menu.js":"application/javascript; charset=utf-8","navigation.css":"text/css; charset=utf-8","navigation-legacy.js":"application/javascript; charset=utf-8","history-progress.js":"application/javascript; charset=utf-8","form-admin.js":"application/javascript; charset=utf-8","form-schema.js":"application/javascript; charset=utf-8","form-render.js":"application/javascript; charset=utf-8","form-admin.css":"text/css; charset=utf-8","registry.js":"application/javascript; charset=utf-8","registry.css":"text/css; charset=utf-8","app.js":"application/javascript; charset=utf-8","intake.js":"application/javascript; charset=utf-8","request-fields.js":"application/javascript; charset=utf-8","server-bridge.js":"application/javascript; charset=utf-8","style.css":"text/css; charset=utf-8","intake.css":"text/css; charset=utf-8","favicon.svg":"image/svg+xml","brand-dark.svg":"image/svg+xml","brand-light.svg":"image/svg+xml"}[asset];
     if(!mime){send(res,404,{error:"not_found"});return}
     if(!["favicon.svg","brand-dark.svg","brand-light.svg"].includes(asset)){const me=await auth.user(req);if(!me){send(res,401,{error:"unauthorized"});return}}
     const content=await readFile(new URL("../public/ui/"+asset,import.meta.url));

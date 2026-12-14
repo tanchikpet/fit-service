@@ -1,3 +1,4 @@
+import {analyticsNav} from "./navigation.js";
 import {BOARDS,candidates,snapshotCoverage} from "./kaiten-control.js";
 const path="/app/settings/kaiten-data";
 const exportPath="/app/analytics/card-export";
@@ -19,20 +20,62 @@ function boardChecks(dictionary,selection=BOARDS,e) {
 }
 export function exportPage(data,f,e,search) {
  const dict=data.dict;
- const choices=(key,title,accept)=>`<label>${title}<select multiple name="${key}" size="4">${dict.filter(accept)
- .map(r=>`<option value="${e(r.entity_id)}" ${f[key].includes(r.entity_id)?"selected":""}>${e(r.value.title??r.value.name??r.entity_id)} · ${e(r.entity_id)}</option>`).join("")}</select></label>`;
- return wrap("Выгрузка карточек Kaiten",`<p><a href="/app/analytics/sources">Источники данных</a></p>
- <form class="card report-filters" method="get" action="${exportPath}">
-  <fieldset><legend>Доски</legend>${boardChecks(dict,f.board,e)}</fieldset>
-  ${choices("column","Колонки",r=>f.board.some(b=>r.source==="columns:"+b))}
-  ${choices("lane","Дорожки",r=>f.board.some(b=>r.source==="lanes:"+b))}
-  ${choices("type","Типы",r=>r.source==="types")}${choices("owner","Ответственные",r=>r.source==="users")}
-  <label><span><input type="checkbox" name="archive" value="1" ${f.archive?"checked":""}> Включить архив</span></label>
-  <label><span><input type="checkbox" name="test" value="1" ${f.test?"checked":""}> Включить тестовые</span></label>
-  <button class="button">Показать количество</button>
- </form><p>Карточек по применённым фильтрам · ${data.cards.length}</p>
- <p>Последняя основная синхронизация · ${e(when(data.sync?.last_success_at))}</p>
- <a class="button" href="${exportPath}.csv?${e(search)}">Скачать CSV</a>`);
+ const boardTitle=id=>dict.find(r=>r.source==="boards"&&r.entity_id===id)?.value.title??names[id];
+ const option=(key,r,fallback)=>`<label class="export-option" data-export-option>
+  <input type="checkbox" name="${key}" value="${e(r.entity_id)}" ${f[key].includes(r.entity_id)?"checked":""}>
+  <span>${e(r.value.title||r.value.name||fallback)}</span></label>`;
+ const picker=(key,title,source,grouped=false)=>{
+  const known=dict.filter(r=>grouped?BOARDS.some(id=>r.source===source+":"+id):r.source===source);
+  const unknown=f[key].filter(id=>!known.some(r=>r.entity_id===id));
+  const options=grouped?BOARDS.map(id=>`<div data-export-group="${id}" role="group" aria-label="${e(boardTitle(id))}">
+   <strong>${e(boardTitle(id))}</strong>
+   ${known.filter(r=>r.source===source+":"+id).map(r=>option(key,r,"Без названия")).join("")}
+  </div>`).join(""):known.map(r=>option(key,r,"Без названия")).join("");
+  return `<details class="export-picker" data-export-picker><summary><span>${title}</span>
+   <span class="muted" data-export-summary>${f[key].length?"Выбрано: "+f[key].length:"Все"}</span></summary>
+   <div class="export-picker-panel">
+    <input type="search" data-export-search aria-label="Поиск: ${title}" placeholder="Поиск">
+    <button class="export-all" type="button" data-export-all>Выбрать все</button>
+    <div class="export-options">${options}${unknown.map(id=>option(key,{entity_id:id,value:{}},"Значение вне справочника")).join("")}</div>
+    <p class="muted" data-export-empty hidden>Нет совпадений</p>
+   </div>
+  </details>`;
+ };
+ return `<div class="fit-layout">${analyticsNav("export","",e)}<main class="export-page">
+  <h1>Выгрузка карточек Kaiten</h1>
+  <form id="card-export-filters" method="get" action="${exportPath}">
+   <section class="card">
+    <h2>Фильтры</h2>
+    <fieldset class="export-boards"><legend>Доски</legend>${boardChecks(dict,f.board,e)}</fieldset>
+    <div class="export-pickers">
+     ${picker("column","Колонки","columns",true)}
+     ${picker("lane","Дорожки","lanes",true)}
+     ${picker("type","Типы карточек","types")}
+     ${picker("owner","Ответственные","users")}
+    </div>
+   </section>
+   <section class="card">
+    <h2>Состав выгрузки</h2>
+    <div class="export-toggles">
+     <label><input type="checkbox" name="archive" value="1" ${f.archive?"checked":""}> Включить архивные карточки</label>
+     <label><input type="checkbox" name="test" value="1" ${f.test?"checked":""}> Включить тестовые карточки</label>
+    </div>
+   </section>
+   <div class="export-actions">
+    <button class="button" type="submit">Применить фильтры</button>
+    <a class="button export-secondary" href="${exportPath}">Сбросить фильтры</a>
+   </div>
+  </form>
+  <section class="card" aria-labelledby="card-export-result">
+   <h2 id="card-export-result">Результат</h2>
+   <div data-export-result>
+    <p>Карточек по применённым фильтрам · <strong>${data.cards.length.toLocaleString("ru-RU")}</strong></p>
+    <p>Последняя успешная синхронизация · ${e(when(data.sync?.last_success_at))}</p>
+   </div>
+   <p role="status" data-export-dirty hidden>Фильтры изменены. Примените их, чтобы обновить результат и скачать CSV.</p>
+   <button class="button" type="button" data-export-download="${exportPath}.csv?${e(search)}" disabled>Скачать CSV</button>
+  </section>
+ </main></div>`;
 }
 function coverageWarning(data,e) {
  const {withoutHistory,historyNeedsReview,incompleteSources}=data.coverage??snapshotCoverage(data.cards);
