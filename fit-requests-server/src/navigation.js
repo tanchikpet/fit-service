@@ -29,9 +29,10 @@ export function settingsNav(active){
 }
 
 export function analyticsNav(active,query,escape){
- const suffix="?"+escape(query);
+ const suffix=query?"?"+escape(query):"";
  return `<aside class="fit-section-menu"><strong>Аналитика</strong><nav aria-label="Разделы аналитики">${links([
   ["/app/analytics"+suffix,"Динамика задач","dynamics"],
-  ["/app/analytics/sources"+suffix,"Источники данных","sources"]
+  ["/app/analytics/sources"+suffix,"Источники данных","sources"],
+  ["/app/analytics/card-export","Выгрузка карточек","export"]
  ],active)}</nav></aside>`;
 }
