@@ -1,3 +1,5 @@
+import {readFreshnessReport,checkCardBatch,freshnessContext,withFreshness,exportable} from "./card-freshness.js";
+import {freshnessPage,freshnessPath} from "./card-freshness-view.js";
 import {makeMigrationAdmin} from "./migration-admin.js";
 import {migrationPage,migrationPath} from "./migration-admin-view.js";
 import * as control from "./kaiten-control.js";
@@ -90,13 +92,18 @@ async function developmentCsv(res){
  const columns=board.columns.filter(c=>wanted.includes(c.title.trim().toLocaleLowerCase("ru")));
  if(columns.length!==3)throw Error("Не найдены все три колонки доски Разработка");
  const ids=columns.map(c=>Number(c.id));
- const result=await pool.query(`SELECT id,title,board_id,column_id,lane_id,state,archived,owner_id,member_ids,estimate_text,estimate_unit,updated_at
- FROM kaiten_cards WHERE space_id=$1 AND board_id=$2 AND column_id=ANY($3::bigint[]) AND archived IS NOT TRUE
- ORDER BY column_id,updated_at DESC NULLS LAST,id DESC`,[config.spaceId,1620763,ids]);
- const {tests}=await control.flags(pool,config.spaceId);
+ const selected=await control.transaction(pool,false,async db=>{
+  const {rows}=await db.query(`SELECT id,title,board_id,column_id,lane_id,state,archived,owner_id,member_ids,
+   estimate_text,estimate_unit,updated_at,synced_at,data->>'condition' AS condition
+   FROM kaiten_cards WHERE space_id=$1 ORDER BY column_id,updated_at DESC NULLS LAST,id DESC`,[config.spaceId]);
+  const {tests}=await control.flags(db,config.spaceId);
+  const context=await freshnessContext(db,config.spaceId);
+  return rows.map(c=>withFreshness(c,context)).filter(c=>exportable(c)&&!tests.has(String(c.id)))
+   .map(c=>({...c,...c.currentPlace})).filter(c=>String(c.board_id)==="1620763"&&ids.includes(Number(c.column_id))&&!c.archived);
+ });
  const titles=new Map(columns.map(c=>[String(c.id),c.title]));
  const header=["ID","Название","Доска","Колонка","Статус","Исполнитель ID","Участники ID","Оценка","Единица оценки","Обновлено"];
- const rows=result.rows.filter(c=>!tests.has(String(c.id))).map(c=>[c.id,c.title,board.title,titles.get(String(c.column_id))||c.column_id,c.state,c.owner_id,(c.member_ids||[]).join("; "),c.estimate_text,c.estimate_unit,c.updated_at?new Date(c.updated_at).toISOString():""]);
+ const rows=selected.map(c=>[c.id,c.title,board.title,titles.get(String(c.column_id))||c.column_id,c.state,c.owner_id,(c.member_ids||[]).join("; "),c.estimate_text,c.estimate_unit,c.updated_at?new Date(c.updated_at).toISOString():""]);
  const csv="\uFEFF"+[header,...rows].map(row=>row.map(csvCell).join(";")).join("\r\n")+"\r\n";
  res.writeHead(200,{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":"attachment; filename=\"kaiten-development.csv\"","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"});
  res.end(csv);
@@ -294,6 +301,29 @@ const server=http.createServer(async(req,res)=>{
     else reliability.start(kind).catch(()=>{});
     res.writeHead(303,{Location:"/app/settings/integrations#kaiten-sync","Cache-Control":"no-store"});res.end();return
   }
+  if(path===freshnessPath){
+   const me=await auth.user(req);
+   const access=historyAccess(me,req.method,sameOrigin(req));
+   if(access!==200){send(res,access,{error:"Нет доступа или недопустимый запрос"});return}
+   try {
+    let notice;
+    if(req.method==="POST") {
+     if(!req.headers["content-type"]?.startsWith("application/x-www-form-urlencoded")){
+      send(res,415,{error:"Недопустимый формат"});return
+     }
+     const form=new URLSearchParams(await collect(req,1024));
+     const check=form.get("check");
+     if(!["reference","candidates"].includes(check)){send(res,400,{error:"Неизвестная проверка"});return}
+     const result=await checkCardBatch({pool,config,reference:check==="reference"});
+     notice=result.busy?"Проверка уже выполняется.":result.unavailable?"Хранилище проверки недоступно.":
+      "Проверено карточек: "+result.checked;
+    }
+    const report=await control.transaction(pool,false,db=>readFreshnessReport(db,config.spaceId));
+    analyticsHtml(res,settingsPage(me,"diagnostics",freshnessPage(report,notice,escapeHtml)));return
+   } catch {
+    html(res,503,settingsPage(me,"diagnostics",freshnessPage(null,"Проверка временно недоступна.",escapeHtml)));return
+   }
+  }
   if(path===migrationPath){
     const me=await auth.user(req);
     const access=historyAccess(me,req.method,sameOrigin(req));
@@ -418,7 +448,7 @@ const server=http.createServer(async(req,res)=>{
     const coverage=state.available?await readKaitenCoverage(pool,config.spaceId,status.reference).catch(()=>null):null;
     const tab=path.endsWith("/diagnostics")?"diagnostics":"integrations";
     const content=tab==="diagnostics"
-     ?reliabilityPanel(status,coverage,escapeHtml,"diagnostics")+diagnosticsPanel(diagnostics.status(),escapeHtml)
+     ?'<section class="card"><h2>Актуальность карточек</h2><a href="'+freshnessPath+'">Проверить сохранённые карточки</a></section>'+reliabilityPanel(status,coverage,escapeHtml,"diagnostics")+diagnosticsPanel(diagnostics.status(),escapeHtml)
      :'<section class="card"><h2>Управление миграциями</h2><a href="'+migrationPath+'">Проверить схему и доступные миграции</a></section>'+controlView.controlLinks+reliabilityPanel(status,coverage,escapeHtml)+historyAdminPanel(await historyAdmin.status(),escapeHtml)+
       enrichmentAdminPanel(state,escapeHtml)+'<p class="fit-anchor-nav"><a href="/app/analytics/sources#targeted-activity">Результаты проверки активности</a><a href="/app/kaiten">Задачи Kaiten и экспорт CSV</a></p>';
     analyticsHtml(res,settingsPage(me,tab,`<main><h1>${tab==="diagnostics"?"Техническая диагностика":"Интеграции"}</h1>${content}</main>`,
